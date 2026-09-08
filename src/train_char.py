@@ -1,23 +1,18 @@
+# Char-level GPT trainer for the focused attention study (char_level)
+
 """
-train_char.py
-=============
-Self-contained character-level GPT trainer for the *focused attention* study.
-Covers the fast Tier-A campaigns (minGPT- and nanoGPT-shaped models on
-Tiny Shakespeare). One process trains ONE (mode, p, fold, seed) run and writes
-a single JSON record, so a whole sweep is a SLURM array over run indices.
+Character-level GPT trainer on Tiny Shakespeare. One process trains one
+(arch, mode, p, fold, seed) configuration and saves a JSON record:
 
-Design goals for the revision:
-  * FlashAttention path for every p and both families (see lp_attention.py).
-  * Contiguous k-fold cross-validation (same folds across all p -> paired stats).
-  * Multiple seeds per fold to raise statistical power (reviewer R1-3).
-  * Records attention entropy on a held-out batch (reviewer R2-4 / theory).
-  * bf16 autocast, deterministic seeding, full validation-history logging.
-
-Usage (single run):
   python src/train_char.py --arch nanogpt --mode qk --p 4 --fold 0 --seed 0 \
       --data tinyshakespeare.txt --out runs/
 
-Grid is enumerated by src/enumerate_runs.py so the array job stays trivial.
+The experimental grid is defined in src/enumerate_runs.py. All p values share
+identical contiguous k-fold splits and seeds for paired evaluation. Runs execute
+under bf16 autocast with deterministic seeding; runs with non-finite loss are
+marked as diverged. Records store validation loss history and diagnostic metrics
+(attention entropy, logit gap, pre-clip gradient norm). Learning rate stability
+runs are flagged with lr_override.
 """
 
 import argparse, json, math, os, time
@@ -28,9 +23,6 @@ import torch.nn.functional as F
 
 from lp_attention import build_attention
 
-# --------------------------------------------------------------------------- #
-# Model
-# --------------------------------------------------------------------------- #
 
 class Block(nn.Module):
     def __init__(self, d_model, n_head, kind, p, dropout):
@@ -50,6 +42,13 @@ class Block(nn.Module):
 
 
 class GPT(nn.Module):
+    """
+    Pre-LN GPT with weight tying, parameterized by the attention kind
+
+    kind and p configure every attention block through build_attention, and p
+    may be float('inf') for the max metric
+    """
+
     def __init__(self, vocab, block_size, n_layer, n_head, d_model,
                  kind, p, dropout):
         super().__init__()
@@ -57,8 +56,7 @@ class GPT(nn.Module):
         self.tok = nn.Embedding(vocab, d_model)
         self.pos = nn.Embedding(block_size, d_model)
         self.drop = nn.Dropout(dropout)
-        self.blocks = nn.ModuleList(
-            [Block(d_model, n_head, kind, p, dropout) for _ in range(n_layer)])
+        self.blocks = nn.ModuleList([Block(d_model, n_head, kind, p, dropout) for _ in range(n_layer)])
         self.ln_f = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab, bias=False)
         self.head.weight = self.tok.weight  # weight tying
@@ -69,6 +67,7 @@ class GPT(nn.Module):
             nn.init.normal_(m.weight, mean=0.0, std=0.02)
             if m.bias is not None:
                 nn.init.zeros_(m.bias)
+
         elif isinstance(m, nn.Embedding):
             nn.init.normal_(m.weight, mean=0.0, std=0.02)
 
@@ -76,22 +75,25 @@ class GPT(nn.Module):
         B, T = idx.shape
         pos = torch.arange(T, device=idx.device)
         x = self.drop(self.tok(idx) + self.pos(pos)[None])
+
         for b in self.blocks:
             x = b(x)
+
         x = self.ln_f(x)
         logits = self.head(x)
         loss = None
+
         if targets is not None:
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)),
                                    targets.view(-1))
         return logits, loss
 
 
-# --------------------------------------------------------------------------- #
-# Data: contiguous k-fold split of a single character stream
-# --------------------------------------------------------------------------- #
-
 def load_folds(path, k, fold):
+    """
+    Contiguous k-fold split of the character stream: the fold `fold` is held
+    out for validation, the remaining characters train
+    """
     text = open(path, "r", encoding="utf-8").read()
     chars = sorted(set(text))
     stoi = {c: i for i, c in enumerate(chars)}
@@ -104,25 +106,31 @@ def load_folds(path, k, fold):
 
 
 def get_batch(data, block_size, batch_size, device, gen):
+
+    # Random contiguous windows, seeded through the shared generator
     ix = torch.randint(len(data) - block_size - 1, (batch_size,), generator=gen)
     x = torch.stack([torch.from_numpy(data[i:i + block_size]) for i in ix])
     y = torch.stack([torch.from_numpy(data[i + 1:i + 1 + block_size]) for i in ix])
     return x.to(device), y.to(device)
 
 
-# --------------------------------------------------------------------------- #
-# Attention-entropy probe (theory / R2-4): mean softmax entropy on one batch
-# --------------------------------------------------------------------------- #
-
+# Measured attention metrics for analysis: entropy, logit gap and gradient norm
+# are reported as functions of p on trained models
 @torch.no_grad()
-def attention_entropy(model, data, cfg, device, gen):
-    """Mean per-query attention entropy (nats) averaged over heads/layers.
+def attention_metrics(model, data, cfg, device, gen):
+    """
+    Mean attention entropy per query (nats), and the mean gap between the
+    two largest attention logits, each averaged over heads and layers
 
-    Uses an eager recomputation on a single batch so it does not perturb the
-    Flash training path. Only meant as a diagnostic, not a training signal.
+    model: the trained GPT
+    data: validation split the evaluation batch is drawn from
+    cfg: the arch config dict with block_size
+    gen: torch generator for the evaluation batch, the same one used in training
+
+    Recomputes one batch eagerly, off the Flash path as a diagnostic metric, not as a training signal.
     """
     x, _ = get_batch(data, cfg["block_size"], 8, device, gen)
-    ents = []
+    ents, gaps = [], []
     h = model.drop(model.tok(x) + model.pos(torch.arange(x.size(1), device=device))[None])
     for blk in model.blocks:
         a = blk.attn
@@ -130,6 +138,8 @@ def attention_entropy(model, data, cfg, device, gen):
         B, T, C = z.shape
         qkv = a.qkv(z).split(a.d_model, dim=2)
         q, k, _ = (t.view(B, T, a.n_head, a.d_k).transpose(1, 2) for t in qkv)
+
+        # Rebuild the logits as how each family computes them
         if getattr(a, "mode", "qk") == "qk":
             from lp_attention import lp_normalize
             q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
@@ -137,19 +147,24 @@ def attention_entropy(model, data, cfg, device, gen):
             logits = q @ k.transpose(-1, -2)
         else:
             logits = (q @ k.transpose(-1, -2)) * (a.d_k ** (-1.0 / a.p))
+
         mask = torch.tril(torch.ones(T, T, device=device, dtype=torch.bool))
         logits = logits.masked_fill(~mask, float("-inf"))
         att = torch.softmax(logits, dim=-1)
-        ent = -(att * torch.log(att.clamp_min(1e-12))).sum(-1)  # (B,H,T)
+        ent = -(att * torch.log(att.clamp_min(1e-12))).sum(-1)  # dimension (B, H, T)
         ents.append(ent.mean().item())
+
+        # Rows with one causal key have an undefined gap, dropped by isfinite
+        top2 = torch.topk(logits, k=2, dim=-1).values           # dimension(B, H, T, 2)
+        gap = top2[..., 0] - top2[..., 1]
+        gap = gap[torch.isfinite(gap)]
+        if gap.numel():
+            gaps.append(gap.mean().item())
         h = blk(h)
-    return float(np.mean(ents))
+    return float(np.mean(ents)), float(np.mean(gaps))
 
 
-# --------------------------------------------------------------------------- #
-# Train one run
-# --------------------------------------------------------------------------- #
-
+# Char-level architectures, matching the experiments of the manuscript
 ARCHES = {
     "mingpt":  dict(n_layer=6, n_head=6, d_model=192, block_size=128,
                     batch_size=64, lr=3e-4, iters=4000, warmup=0,
@@ -161,14 +176,17 @@ ARCHES = {
 
 
 def evaluate(model, val, cfg, device, gen):
+    """Mean validation loss over a fixed number of random batches"""
     model.eval()
     losses = []
+
     with torch.no_grad():
         for _ in range(cfg["eval_batches"]):
             x, y = get_batch(val, cfg["block_size"], cfg["batch_size"], device, gen)
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
                 _, loss = model(x, y)
             losses.append(loss.item())
+
     model.train()
     return float(np.mean(losses))
 
@@ -176,31 +194,40 @@ def evaluate(model, val, cfg, device, gen):
 def lr_at(it, cfg):
     if not cfg["cosine"]:
         return cfg["lr"]
+    
     if it < cfg["warmup"]:
         return cfg["lr"] * (it + 1) / max(1, cfg["warmup"])
+    
     prog = (it - cfg["warmup"]) / max(1, cfg["iters"] - cfg["warmup"])
     return cfg["lr"] * 0.1 + 0.5 * (cfg["lr"] - cfg["lr"] * 0.1) * (1 + math.cos(math.pi * prog))
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arch", choices=list(ARCHES), required=True)
-    ap.add_argument("--mode", choices=["qk", "std", "rmsnorm_qk", "ika"], required=True)
-    ap.add_argument("--p", type=float, default=2.0)  # ignored for rmsnorm_qk
-    ap.add_argument("--fold", type=int, required=True)
-    ap.add_argument("--k", type=int, default=5)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--lr", type=float, default=None, help="override for LR-stability sweep")
-    ap.add_argument("--data", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--arch", choices=list(ARCHES), required=True, help="char-level architecture to train")
+    ap.add_argument("--mode", choices=["qk", "std", "rmsnorm_qk", "ika"], required=True,
+                    help="qk focused attention, std generalized scaling, "
+                         "rmsnorm_qk and ika are the baselines")
+    ap.add_argument("--p", type=float, default=2.0,
+                    help="Lp exponent, 1e9 reads as the max metric, ignored for rmsnorm_qk")
+    ap.add_argument("--fold", type=int, required=True, help="index of the fold held out for validation")
+    ap.add_argument("--k", type=int, default=5, help="number of contiguous folds")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="seed for weights, batches and evaluation draws")
+    ap.add_argument("--lr", type=float, default=None,
+                    help="LR override for the stability sweep, absent in the main grid")
+    ap.add_argument("--data", required=True, help="plain-text corpus, e.g. tinyshakespeare.txt")
+    ap.add_argument("--out", required=True, help="directory for the run records")
     args = ap.parse_args()
 
+    # The manifest encodes the max metric as 1e9
     cfg = dict(ARCHES[args.arch])
     if args.lr is not None:
         cfg["lr"] = args.lr
     p = float("inf") if args.p >= 1e6 else args.p
 
-    torch.manual_seed(args.seed); np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -213,40 +240,71 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"],
                             betas=(0.9, 0.95), weight_decay=0.1)
 
+    # The loss is checked before stepping, so a diverged run is flagged
+    # instead of spreading NaNs throughout the record
     t0 = time.time()
     val_hist, diverged = [], False
+    gn_sum, gn_n = 0.0, 0
+
     for it in range(cfg["iters"]):
         for g in opt.param_groups:
             g["lr"] = lr_at(it, cfg)
         x, y = get_batch(train, cfg["block_size"], cfg["batch_size"], device, gen)
+        
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
             _, loss = model(x, y)
+
         if not torch.isfinite(loss):
-            diverged = True; break
+            # Flag the run as diverged and break out of the training loop
+            diverged = True
+            break
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+
+        # Gradient norm before clipping, averaged per eval interval. This is
+        # the measured gradient evidence the theory section reports
+        gn = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
+        if math.isfinite(gn):
+            gn_sum += gn
+            gn_n += 1
         opt.step()
+
         if (it + 1) % cfg["eval_every"] == 0:
             vl = evaluate(model, val, cfg, device, gen)
-            val_hist.append({"iter": it + 1, "val_loss": vl})
+            val_hist.append({"iter": it + 1, "val_loss": vl,
+                             "grad_norm": gn_sum / gn_n if gn_n else float("nan")})
+            gn_sum, gn_n = 0.0, 0
 
     best = min((h["val_loss"] for h in val_hist), default=float("nan"))
-    probe_ok = (not diverged) and args.mode in ("qk", "std")
-    ent = attention_entropy(model, val, cfg, device, gen) if probe_ok else float("nan")
 
+    # Eager attention metrics only cover the two fused families
+    compute_metrics = (not diverged) and args.mode in ("qk", "std")
+    ent, gap = attention_metrics(model, val, cfg, device, gen) if compute_metrics \
+        else (float("nan"), float("nan"))
+
+    gns = [h.get("grad_norm", float("nan")) for h in val_hist]
+    gn_mean = float(np.mean([g for g in gns if math.isfinite(g)])) \
+        if any(math.isfinite(g) for g in gns) else float("nan")
+
+    # One JSON record per run, with lr_override separating the stability
+    # sweep from the main grid at analysis time
     rec = dict(arch=args.arch, mode=args.mode, p=args.p, fold=args.fold,
-               seed=args.seed, lr=cfg["lr"], best_val_loss=best,
+               seed=args.seed, lr=cfg["lr"], lr_override=args.lr is not None,
+               best_val_loss=best,
                final_train_loss=float(loss.item()) if not diverged else float("nan"),
-               attn_entropy=ent, diverged=diverged, wall_s=time.time() - t0,
+               attn_entropy=ent, attn_logit_gap=gap, grad_norm_mean=gn_mean,
+               diverged=diverged, wall_s=time.time() - t0,
                val_history=val_hist)
+    
     os.makedirs(args.out, exist_ok=True)
     tag = f"{args.arch}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
+
     if args.lr is not None:
         tag += f"_lr{args.lr:g}"
+
     with open(os.path.join(args.out, tag + ".json"), "w") as f:
         json.dump(rec, f, indent=2)
-    print(f"[done] {tag}  best_val={best:.4f}  ent={ent:.3f}  "
+    print(f"[done] {tag}  best_val={best:.4f}  ent={ent:.3f}  gap={gap:.3f}  "
           f"diverged={diverged}  {rec['wall_s']:.1f}s")
 
 

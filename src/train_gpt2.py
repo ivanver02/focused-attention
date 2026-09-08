@@ -1,33 +1,25 @@
+# Token-level GPT-2 trainer for the focused attention study (gpt2_small / gpt2_medium)
+
 """
-train_gpt2.py
-=============
-Token-level GPT-2 trainer for the focused-attention study (Tier B/C of the
-revision plan). Reuses `lp_attention.py` UNCHANGED via `build_attention`, so the
-FlashAttention path and every value of p carry over exactly as in the char-level
-experiments.
+GPT-2 small (124M) and medium (350M) on FineWeb-Edu BPE shards, DDP over
+one node via torchrun, bf16 autocast with optional torch.compile, gradient
+accumulation to a fixed effective token batch, cosine LR with warmup and grad
+clipping. The attention comes from lp_attention.py unchanged, so the Flash
+path and every value of p carry over from the char-level runs. The gpt2_small runs
+use seeds while char_level keeps the full cross-validation. The final model runs
+the HellaSwag and LAMBADA zero-shot evals on rank 0, and each run writes one
+JSON record in the schema stats_analysis.py already consumes.
 
-What it does
-  * GPT-2 small (124M) / medium (350M) shapes on FineWeb-Edu BPE shards.
-  * DDP across one node's GPUs (launch with torchrun --nproc_per_node=<#GPUs>).
-  * bf16 autocast + optional torch.compile; gradient accumulation to a fixed
-    effective token batch; cosine LR with warmup; grad clipping.
-  * Shard-level k-fold cross-validation (choose which shard is held out) and a
-    --seed for replication (Tier B uses seeds; Tier A keeps full CV).
-  * Downstream HellaSwag zero-shot eval (acc_norm) — reviewer R1-7 — run on the
-    final model by rank 0 (--hellaswag_limit N caps examples while iterating).
-  * One JSON record per run (val-loss history, best val, HellaSwag acc, tokens/s,
-    wall time, full config), matching the schema `stats_analysis.py` consumes.
+Data: a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
+containing "train"/"val" (Karpathy build-nanogpt format). Pre-tokenized
+edu_fineweb10B shards can be used directly or generated with fineweb.py.
 
-Data layout (Karpathy build-nanogpt format, already used in the first
-submission): a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
-containing "train"/"val". Reuse your existing edu_fineweb10B shards, or
-regenerate with build-nanogpt's fineweb.py.
-
-Single-node launch (see slurm/sbatch_picasso_gpt2.sh):
   torchrun --standalone --nproc_per_node=8 src/train_gpt2.py \
       --model gpt2-small --mode qk --p 4 --fold 0 --seed 0 \
       --data $FSCRATCH/data/edu_fineweb10B --total_tokens 10_000_000_000 \
       --hellaswag $FSCRATCH/data/hellaswag_val.jsonl --out $FSCRATCH/runs_gpt2
+
+Submit through slurm/sbatch_picasso_gpt2.sh.
 """
 
 import argparse, glob, json, math, os, time
@@ -39,17 +31,13 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
 
-from lp_attention import build_attention  # <-- reused unchanged
+from lp_attention import build_attention 
 
-
-# --------------------------------------------------------------------------- #
-# Model (standard GPT-2; attention sublayer comes from lp_attention.py)
-# --------------------------------------------------------------------------- #
 
 @dataclass
 class GPTConfig:
     block_size: int = 1024
-    vocab_size: int = 50304          # padded 50257 -> nice multiple
+    vocab_size: int = 50304 # padded from 50257 so it is a nice multiple for the embedding table
     n_layer: int = 12
     n_head: int = 12
     n_embd: int = 768
@@ -70,7 +58,7 @@ class Block(nn.Module):
             nn.GELU(approximate="tanh"),
             nn.Linear(4 * cfg.n_embd, cfg.n_embd),
         )
-        self.mlp[2].RESID_SCALE = True         # tag residual-path projection
+        self.mlp[2].RESID_SCALE = True   # projection on the residual path
 
     def forward(self, x):
         x = x + self.attn(self.ln_1(x))
@@ -90,13 +78,15 @@ class GPT(nn.Module):
         ))
         self.lm_head = nn.Linear(cfg.n_embd, cfg.vocab_size, bias=False)
         self.transformer.wte.weight = self.lm_head.weight   # weight tying
-        # tag the attention output projections for residual-scaled init
+
+        # Tag the attention output projections too, so the scaled init below covers them
         for blk in self.transformer.h:
             if hasattr(blk.attn, "proj"):
                 blk.attn.proj.RESID_SCALE = True
         self.apply(self._init_weights)
 
     def _init_weights(self, m):
+        # GPT-2 init scaled for the residual branches: their output projections get a 1/sqrt(2L) std
         if isinstance(m, nn.Linear):
             std = 0.02
             if getattr(m, "RESID_SCALE", False):
@@ -111,22 +101,34 @@ class GPT(nn.Module):
         B, T = idx.shape
         pos = torch.arange(T, device=idx.device)
         x = self.transformer.wte(idx) + self.transformer.wpe(pos)[None]
+
         for blk in self.transformer.h:
             x = blk(x)
+
         x = self.transformer.ln_f(x)
         logits = self.lm_head(x)
         loss = None
+
         if targets is not None:
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)),
                                    targets.view(-1), ignore_index=-1)
         return logits, loss
 
     def configure_optimizer(self, lr, weight_decay, betas, device):
+        """
+        AdamW with decay on matrices only
+
+        device is the device type string, and "cuda" selects the fused
+        implementation
+        """
+        # Decay for matrices, no decay for biases and one-dimensional params
         decay, nodecay = [], []
+
         for _, pth in self.named_parameters():
             if not pth.requires_grad:
                 continue
             (decay if pth.dim() >= 2 else nodecay).append(pth)
+
         groups = [dict(params=decay, weight_decay=weight_decay),
                   dict(params=nodecay, weight_decay=0.0)]
         fused = device == "cuda"
@@ -139,22 +141,20 @@ MODELS = {
 }
 
 
-# --------------------------------------------------------------------------- #
-# Data: sharded FineWeb-Edu loader with shard-level fold selection
-# --------------------------------------------------------------------------- #
-
 def _load_shard(path):
     arr = np.load(path)
     return torch.tensor(arr.astype(np.int32), dtype=torch.long)
 
 
 class ShardLoader:
-    """DDP-sharded streaming loader over .npy token shards.
+    """
+    DDP-sharded streaming loader over .npy token shards
 
-    Fold semantics: the training shards are the ones whose index (mod k) != fold;
-    validation is the union held out by the split. We keep it simple and use the
-    dataset's own val shard(s) for validation, and rotate which train shard is
-    excluded by `fold` so folds see different data, matching the 5-fold protocol.
+    B and T are the micro-batch and sequence length, rank and world the DDP
+    rank and world size. Validation reads the dataset's own val shards. For
+    training with k > 1, the loader excludes one in every k train shards
+    according to `fold`, so folds see different data and the 5-fold protocol
+    carries over to the token level.
     """
 
     def __init__(self, data_dir, split, B, T, rank, world, k=5, fold=0):
@@ -174,55 +174,62 @@ class ShardLoader:
     def next_batch(self):
         B, T = self.B, self.T
         buf = self.tokens[self.pos: self.pos + B * T + 1]
-        if len(buf) < B * T + 1:               # advance to next shard
+
+        if len(buf) < B * T + 1: # advance to next shard
             self.si = (self.si + 1) % len(self.shards)
             self.tokens = _load_shard(self.shards[self.si])
             self.pos = self.B * self.T * self.rank
             buf = self.tokens[self.pos: self.pos + B * T + 1]
+
         x = buf[:-1].view(B, T)
         y = buf[1:].view(B, T)
         self.pos += B * T * self.world
         return x, y
 
 
-# --------------------------------------------------------------------------- #
-# HellaSwag downstream eval (acc_norm) — reviewer R1-7
-# --------------------------------------------------------------------------- #
-
 @torch.no_grad()
 def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
-    """Length-normalized 4-way accuracy, the standard HellaSwag metric.
+    """
+    Length-normalized 4-way accuracy, the standard HellaSwag metric
 
-    Reads the HellaSwag validation jsonl (download once on the login node:
-    https://raw.githubusercontent.com/rowanz/hellaswag/master/data/hellaswag_val.jsonl).
-    Returns None if the file or tokenizer is unavailable so training still works.
+    enc is the GPT-2 BPE encoder from tiktoken, limit caps the examples for
+    quick iterations. Reads the HellaSwag validation jsonl, downloaded once on the login node:
+    https://raw.githubusercontent.com/rowanz/hellaswag/master/data/hellaswag_val.jsonl
+
+    Returns None when the file or the tokenizer is unavailable, so training still completes without the eval.
     """
     if not os.path.exists(jsonl_path) or enc is None:
         return None
     model.eval()
     n_total = n_correct = 0
+
     with open(jsonl_path) as f:
         for line in f:
             ex = json.loads(line)
             ctx = ex["ctx"]
             label = ex["label"]
             losses = []
+
             for ending in ex["endings"]:
                 ctx_ids = enc.encode(ctx)
                 end_ids = enc.encode(" " + ending)
                 ids = ctx_ids + end_ids
                 x = torch.tensor(ids[:-1], dtype=torch.long, device=device)[None]
                 y = torch.tensor(ids[1:], dtype=torch.long, device=device)[None].clone()
+
+                # Score only the ending tokens, with -1 marking positions to ignore
                 mask = torch.zeros_like(y)
-                mask[0, len(ctx_ids) - 1:] = 1          # score only the ending
+                mask[0, len(ctx_ids) - 1:] = 1
                 y[mask == 0] = -1
-                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
+                with torch.autocast("cuda", dtype=torch.bfloat16,
+                                    enabled=device.startswith("cuda")):
                     logits, _ = model(x, y)
-                # length-normalized CE over ending tokens
+                # Length-normalized CE over the ending tokens
                 lp = F.cross_entropy(logits.view(-1, logits.size(-1)),
                                      y.view(-1), ignore_index=-1, reduction="sum")
                 ntok = (mask == 1).sum().clamp_min(1)
                 losses.append((lp / ntok).item())
+
             if int(np.argmin(losses)) == label:
                 n_correct += 1
             n_total += 1
@@ -232,9 +239,51 @@ def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
     return n_correct / max(1, n_total)
 
 
-# --------------------------------------------------------------------------- #
-# LR schedule
-# --------------------------------------------------------------------------- #
+@torch.no_grad()
+def eval_lambada(model, jsonl_path, device, enc, limit=None):
+    """
+    LAMBADA (openai) accuracy on the next word, downstream eval #2
+
+    enc is the GPT-2 BPE encoder from tiktoken, limit caps the examples for
+    quick iterations. llm.c-style protocol: encode the sentence and predict
+    its last token from the prefix. Accepts jsonl lines with a "text" field
+    (HF lambada_openai) or "context"/"target" pairs. 
+    
+    Returns None when the file or tokenizer is unavailable.
+    """
+    if not os.path.exists(jsonl_path) or enc is None:
+        return None
+    model.eval()
+    n_total = n_correct = 0
+
+    with open(jsonl_path) as f:
+        for line in f:
+            ex = json.loads(line)
+
+            # With a "text" field the target is the last token of the sentence
+            if "text" in ex:
+                ids = enc.encode(ex["text"])
+                x, tgt = ids[:-1], ids[-1]
+            else:
+                ids = enc.encode(ex["context"])
+                x = ids
+                tgt = enc.encode(" " + ex["target"])[0]
+
+            if len(x) < 2:
+                continue
+            xt = torch.tensor(x, dtype=torch.long, device=device)[None]
+
+            with torch.autocast("cuda", dtype=torch.bfloat16,
+                                enabled=device.startswith("cuda")):
+                logits, _ = model(xt)
+            n_correct += int(logits[0, -1].argmax().item() == tgt)
+            n_total += 1
+            if limit and n_total >= limit:
+                break
+
+    model.train()
+    return n_correct / max(1, n_total)
+
 
 def get_lr(step, max_lr, min_lr, warmup, max_steps):
     if step < warmup:
@@ -245,36 +294,57 @@ def get_lr(step, max_lr, min_lr, warmup, max_steps):
     return min_lr + 0.5 * (max_lr - min_lr) * (1 + math.cos(math.pi * r))
 
 
-# --------------------------------------------------------------------------- #
-# Main
-# --------------------------------------------------------------------------- #
-
 def main():
+    # Model and attention configuration
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", choices=list(MODELS), default="gpt2-small")
-    ap.add_argument("--mode", choices=["qk", "std", "rmsnorm_qk", "ika"], required=True)
-    ap.add_argument("--p", type=float, default=4.0)
-    ap.add_argument("--fold", type=int, default=0)
-    ap.add_argument("--k", type=int, default=5)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--data", required=True)
-    ap.add_argument("--hellaswag", default="")
+    ap.add_argument("--model", choices=list(MODELS), default="gpt2-small",
+                    help="GPT-2 shape, small 124M or medium 350M")
+    ap.add_argument("--mode", choices=["qk", "std", "rmsnorm_qk", "ika"], required=True,
+                    help="qk focused attention, std generalized scaling, "
+                         "rmsnorm_qk and ika are the baselines")
+    ap.add_argument("--p", type=float, default=4.0,
+                    help="Lp exponent, 1e9 reads as the max metric")
+    ap.add_argument("--fold", type=int, default=0,
+                    help="shard-level fold, one in every k training shards is excluded")
+    ap.add_argument("--k", type=int, default=5, help="number of shard-level folds")
+    ap.add_argument("--seed", type=int, default=0, help="seed for weights and data order")
+    ap.add_argument("--data", required=True,
+                    help="directory of FineWeb-Edu .npy token shards")
+    ap.add_argument("--out", required=True, help="directory for the run records")
+
+    # Data budget
+    ap.add_argument("--total_tokens", type=float, default=10e9,
+                    help="training budget in tokens, 10e9 reproduces the GPT-2 recipe")
+    ap.add_argument("--eff_batch_tokens", type=int, default=524288,
+                    help="tokens per optimizer step after accumulation, 2**19")
+    ap.add_argument("--micro_batch", type=int, default=16,
+                    help="sequences per GPU per microstep, lower it on OOM")
+    ap.add_argument("--block_size", type=int, default=1024,
+                    help="sequence length")
+
+    # Optimization schedule
+    ap.add_argument("--max_lr", type=float, default=6e-4, help="peak LR reached after warmup")
+    ap.add_argument("--min_lr", type=float, default=6e-5, help="final cosine LR")
+    ap.add_argument("--warmup", type=int, default=700, help="linear warmup steps")
+    ap.add_argument("--val_every", type=int, default=250,
+                    help="steps between validations")
+    ap.add_argument("--val_steps", type=int, default=20,
+                    help="validation batches averaged per check")
+    ap.add_argument("--compile", action="store_true",
+                    help="torch.compile the fused families, ika stays eager")
+
+    # Downstream evals, where a limit of 0 runs the full set
+    ap.add_argument("--hellaswag", default="",
+                    help="path to hellaswag_val.jsonl, empty skips the eval")
     ap.add_argument("--hellaswag_limit", type=int, default=0,
-                    help="eval only the first N examples (0 = full val set)")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--total_tokens", type=float, default=10e9)
-    ap.add_argument("--eff_batch_tokens", type=int, default=524288)   # 2**19
-    ap.add_argument("--micro_batch", type=int, default=16)            # seqs/GPU/microstep
-    ap.add_argument("--block_size", type=int, default=1024)
-    ap.add_argument("--max_lr", type=float, default=6e-4)
-    ap.add_argument("--min_lr", type=float, default=6e-5)
-    ap.add_argument("--warmup", type=int, default=700)
-    ap.add_argument("--val_every", type=int, default=250)
-    ap.add_argument("--val_steps", type=int, default=20)
-    ap.add_argument("--compile", action="store_true")
+                    help="cap on HellaSwag examples while iterating")
+    ap.add_argument("--lambada", default="",
+                    help="path to lambada_openai_val.jsonl, empty skips the eval")
+    ap.add_argument("--lambada_limit", type=int, default=0,
+                    help="cap on LAMBADA examples while iterating")
     args = ap.parse_args()
 
-    # ---- DDP setup ----
+    # DDP: one process per GPU, device follows the local rank
     ddp = int(os.environ.get("RANK", -1)) != -1
     if ddp:
         dist.init_process_group("nccl")
@@ -294,10 +364,11 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
+    # The manifest encodes the max metric as 1e9
     p = float("inf") if args.p >= 1e6 else args.p
     cfg = GPTConfig(block_size=args.block_size, mode=args.mode, p=p, **MODELS[args.model])
 
-    # ---- gradient-accumulation bookkeeping ----
+    # Gradient accumulation to a fixed effective token batch
     tokens_per_microstep = args.micro_batch * args.block_size * world
     assert args.eff_batch_tokens % tokens_per_microstep == 0, \
         "eff_batch_tokens must be divisible by micro_batch*block_size*world"
@@ -309,16 +380,15 @@ def main():
               f"grad_accum={grad_accum} max_steps={max_steps} "
               f"eff_batch_tokens={args.eff_batch_tokens}")
 
-    # ---- data ----
     train_loader = ShardLoader(args.data, "train", args.micro_batch, args.block_size,
                                rank, world, k=args.k, fold=args.fold)
     val_loader = ShardLoader(args.data, "val", args.micro_batch, args.block_size,
                              rank, world, k=1)
 
-    # ---- model ----
     model = GPT(cfg).to(device)
     raw_model = model
-    if args.compile and args.mode in ("qk", "std"):   # ika is eager; skip compile
+
+    if args.compile and args.mode in ("qk", "std"):   # ika runs eager, no compile
         model = torch.compile(model)
     if ddp:
         model = DDP(model, device_ids=[local_rank])
@@ -326,19 +396,20 @@ def main():
 
     opt = raw_model.configure_optimizer(args.max_lr, 0.1, (0.9, 0.95), dev_type)
 
-    # ---- tokenizer for HellaSwag ----
+    # Tokenizer for the downstream evals, loaded only when one is requested
     enc = None
-    if args.hellaswag:
+    if args.hellaswag or args.lambada:
         try:
             import tiktoken
             enc = tiktoken.get_encoding("gpt2")
         except Exception as e:
             if master:
-                print(f"[warn] tiktoken unavailable, skipping HellaSwag: {e}")
+                print(f"[warn] tiktoken unavailable, skipping downstream evals: {e}")
 
     def validate():
         model.eval()
         tot = torch.zeros((), device=device)
+
         with torch.no_grad():
             for _ in range(args.val_steps):
                 x, y = val_loader.next_batch()
@@ -346,31 +417,37 @@ def main():
                 with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda"):
                     _, loss = model(x, y)
                 tot += loss.detach()
+
         if ddp:
             dist.all_reduce(tot, op=dist.ReduceOp.AVG)
         model.train()
         return (tot / args.val_steps).item()
 
-    # ---- train ----
     t_start = time.time()
     val_hist, diverged = [], False
     for step in range(max_steps):
         opt.zero_grad(set_to_none=True)
         loss_acc = 0.0
+
+        # Gradient sync only on the last microstep of each accumulation
         for micro in range(grad_accum):
             x, y = train_loader.next_batch()
             x, y = x.to(device), y.to(device)
             if ddp:
                 model.require_backward_grad_sync = (micro == grad_accum - 1)
+
             with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda"):
                 _, loss = model(x, y)
             loss = loss / grad_accum
             loss_acc += loss.detach().float()
             loss.backward()
+
+        # Same divergence check as the char-level trainer
         if not torch.isfinite(loss_acc):
             diverged = True
             break
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+
         for g in opt.param_groups:
             g["lr"] = get_lr(step, args.max_lr, args.min_lr, args.warmup, max_steps)
         opt.step()
@@ -384,21 +461,25 @@ def main():
                 print(f"step {step+1}/{max_steps} val {vl:.4f} "
                       f"gradnorm {norm:.2f} {tok_s:,.0f} tok/s")
 
-    # ---- downstream + logging (rank 0) ----
+    # Downstream evals and the run record, rank 0 only
     if master and not diverged:
         hs = eval_hellaswag(raw_model, args.hellaswag, device, enc,
                             limit=args.hellaswag_limit or None)
+        lb = eval_lambada(raw_model, args.lambada, device, enc,
+                          limit=args.lambada_limit or None)
         best = min((h["val_loss"] for h in val_hist), default=float("nan"))
+
         rec = dict(script="train_gpt2", model=args.model, mode=args.mode, p=args.p,
                    fold=args.fold, seed=args.seed, world=world,
                    total_tokens=args.total_tokens, max_steps=max_steps,
-                   best_val_loss=best, hellaswag_acc=hs, diverged=diverged,
-                   wall_s=time.time() - t_start, val_history=val_hist)
+                   best_val_loss=best, hellaswag_acc=hs, lambada_acc=lb,
+                   diverged=diverged, wall_s=time.time() - t_start, val_history=val_hist)
         os.makedirs(args.out, exist_ok=True)
         tag = f"{args.model}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
+        
         with open(os.path.join(args.out, tag + ".json"), "w") as f:
             json.dump(rec, f, indent=2)
-        print(f"[done] {tag} best_val={best:.4f} hellaswag={hs}")
+        print(f"[done] {tag} best_val={best:.4f} hellaswag={hs} lambada={lb}")
 
     if ddp:
         dist.destroy_process_group()

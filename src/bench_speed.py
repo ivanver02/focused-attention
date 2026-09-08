@@ -1,11 +1,9 @@
-# End-to-end speed benchmark for the revised cost table (R2-1)
+# End-to-end speed benchmark for attention throughput and latency
 
 """
-Times full train iterations (forward, backward, optimizer step) under bf16
-autocast on one GPU for the main (mode, p) grid plus the baselines. With the
-Flash path every config should run at the speed of standard attention, and
-the result is the measured parity table that replaces the old "3x slower"
-Table 4.
+Times full training iterations (forward, backward, optimizer step) under bf16
+autocast on one GPU across (mode, p) configurations and baselines to evaluate
+throughput parity with standard FlashAttention.
 
   python src/bench_speed.py --arch nanogpt --steps 30 --warmup 10 \
       --data data/tinyshakespeare.txt --out bench_speed.json

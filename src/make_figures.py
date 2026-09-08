@@ -1,12 +1,12 @@
-# Revised manuscript figures from the run records
+# Publication figure generation from experiment run records
 
 """
-Reads the records produced by train_char.py (Tier A) and train_gpt2.py
-(Tier B/C) and writes, one PDF per file:
+Reads the records produced by train_char.py (char_level) and train_gpt2.py
+(gpt2_small / gpt2_medium) and writes, one PDF per file:
 
   fig_bestval_<arch>.pdf        best val loss by p, per family
   fig_curves_<arch>_<mode>.pdf  mean validation trajectories per p
-  fig_probes_<arch>.pdf         entropy / logit gap / grad norm vs p
+  fig_metrics_<arch>.pdf        entropy / logit gap / grad norm vs p
   fig_lr_stability.pdf          best loss and divergence fraction vs LR
   fig_scale_trend.pdf           best-p improvement over p=2 across scales
 
@@ -140,9 +140,9 @@ def fig_curves(recs, out_dir):
         print("wrote", fp)
 
 
-def fig_probes(recs, out_dir):
-    # Three measured probes against p, one panel each, both families overlaid
-    probes = defaultdict(lambda: defaultdict(
+def fig_metrics(recs, out_dir):
+    # Three measured metrics against p, one panel each, both families overlaid
+    metrics = defaultdict(lambda: defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))))
     
     for r in recs:
@@ -153,9 +153,9 @@ def fig_probes(recs, out_dir):
         for key in ("attn_entropy", "attn_logit_gap", "grad_norm_mean"):
             v = r.get(key, float("nan"))
             if math.isfinite(v):
-                probes[r["arch"]][r["mode"]][key][r["p"]].append(v)
+                metrics[r["arch"]][r["mode"]][key][r["p"]].append(v)
 
-    for arch, bymode in probes.items():
+    for arch, bymode in metrics.items():
         fig, axes = plt.subplots(1, 3, figsize=(10, 3.0))
         names = {"attn_entropy": "attention entropy (nats)",
                  "attn_logit_gap": "attention logit gap",
@@ -179,7 +179,7 @@ def fig_probes(recs, out_dir):
         axes[0].legend(fontsize=7)
         fig.suptitle(arch)
         fig.tight_layout()
-        fp = os.path.join(out_dir, f"fig_probes_{arch}.pdf")
+        fp = os.path.join(out_dir, f"fig_metrics_{arch}.pdf")
         fig.savefig(fp)
         plt.close(fig)
         print("wrote", fp)
@@ -295,7 +295,7 @@ if __name__ == "__main__":
 
     # Each builder writes its own PDFs, so one failing dataset should not
     # take down the rest of the report
-    for builder in (fig_bestval, fig_curves, fig_probes,
+    for builder in (fig_bestval, fig_curves, fig_metrics,
                     fig_lr_stability, fig_scale_trend):
         try:
             builder(recs, args.out_dir)
