@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+
+# Generated experiment artifacts
+runs/
+runs_gpt2/
+logs/
+runs_manifest.txt
+stats_report.txt
+*.job
+
+# Data
+data/
+
+# OS / editor
+.DS_Store
+Thumbs.db
