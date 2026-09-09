@@ -32,11 +32,11 @@ set -euo pipefail
 module load miniconda
 source activate "$FSCRATCH/conda_envs/lp"
 
-WORK="$FSCRATCH/focused_attention"          # code and data, on fast scratch
+WORK="$FSCRATCH/focused_attention"     # code and data, on fast scratch
 cd "$WORK"
 mkdir -p logs runs
 
-# This task's line of the manifest.
+# Selects this task's line of the manifest.
 LINE=$(sed -n "${SLURM_ARRAY_TASK_ID}p" runs_manifest.txt)
 echo "TASK ${SLURM_ARRAY_TASK_ID}: $LINE"
 
@@ -44,5 +44,5 @@ time python src/train_char.py $LINE \
     --data "$WORK/data/tinyshakespeare.txt" \
     --out  "$WORK/runs"
 
-# fscratch gets purged, so copy the runs back to $HOME once the array ends:
+# As fscratch gets purged, the runs are copied back to $HOME once the array ends:
 #   cp -r $WORK/runs $HOME/focused_attention_results/

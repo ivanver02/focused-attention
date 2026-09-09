@@ -37,8 +37,8 @@ def load(run_dir):
 
 
 def plabel(p):
-    # p values sit on a categorical axis, with the max metric after the
-    # largest finite value
+    # p values sit on a categorical axis, 
+    # with the max metric after the largest finite value
     return r"$\infty$" if math.isinf(p) else f"{p:g}"
 
 
@@ -81,8 +81,10 @@ def fig_bestval(recs, out_dir):
             for x, p, v in zip(xs, ks, m):
                 ax.annotate(plabel(p), (x, v), textcoords="offset points",
                             xytext=(0, 6), ha="center", fontsize=6)
+                
         rms = [r for r in recs if r["arch"] == arch and r["mode"] == "rmsnorm_qk"
                and not r["diverged"] and not r.get("lr_override", False)]
+        
         if rms:
             ax.axhline(np.mean([r["best_val_loss"] for r in rms]),
                        color="gray", ls=":", label="RMSNorm-QK")
@@ -188,6 +190,7 @@ def fig_metrics(recs, out_dir):
 def fig_lr_stability(recs, out_dir):
     # Loss and divergence fraction against the learning rate, log scale
     agg = defaultdict(lambda: {"best": [], "div": 0, "n": 0})
+
     for r in recs:
         if r["arch"] != "nanogpt" or r["mode"] not in ("qk", "std"):
             continue
@@ -200,6 +203,7 @@ def fig_lr_stability(recs, out_dir):
             a["div"] += 1
         elif math.isfinite(r["best_val_loss"]):
             a["best"].append(r["best_val_loss"])
+            
     if not agg:
         return
 

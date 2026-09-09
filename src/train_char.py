@@ -9,10 +9,11 @@ Character-level GPT trainer on Tiny Shakespeare. One process trains one
 
 The experimental grid is defined in src/enumerate_runs.py. All p values share
 identical contiguous k-fold splits and seeds for paired evaluation. Runs execute
-under bf16 autocast with deterministic seeding; runs with non-finite loss are
+under bf16 autocast with deterministic seeding, and runs with non-finite loss are
 marked as diverged. Records store validation loss history and diagnostic metrics
-(attention entropy, logit gap, pre-clip gradient norm). Learning rate stability
-runs are flagged with lr_override.
+(attention entropy, logit gap, gradient norm before clipping). Learning rate
+stability runs are flagged with lr_override. Reruns are cheap: a run whose
+record already exists is skipped, and records are written with an atomic rename.
 """
 
 import argparse, json, math, os, time
@@ -225,6 +226,16 @@ def main():
     if args.lr is not None:
         cfg["lr"] = args.lr
     p = float("inf") if args.p >= 1e6 else args.p
+    tag = f"{args.arch}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
+    if args.lr is not None:
+        tag += f"_lr{args.lr:g}"
+
+    # A record that exists means this run is already done: resubmitting the
+    # array then only trains what is missing, and a diverged run counts as done
+    rec_path = os.path.join(args.out, tag + ".json")
+    if os.path.exists(rec_path):
+        print(f"[skip] {rec_path} already exists")
+        return
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -297,13 +308,13 @@ def main():
                val_history=val_hist)
     
     os.makedirs(args.out, exist_ok=True)
-    tag = f"{args.arch}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
 
-    if args.lr is not None:
-        tag += f"_lr{args.lr:g}"
-
-    with open(os.path.join(args.out, tag + ".json"), "w") as f:
+    # Atomic write: the rename lands the full record or nothing, so the skip
+    # check never sees a half-written file
+    tmp = rec_path + ".tmp"
+    with open(tmp, "w") as f:
         json.dump(rec, f, indent=2)
+    os.replace(tmp, rec_path)
     print(f"[done] {tag}  best_val={best:.4f}  ent={ent:.3f}  gap={gap:.3f}  "
           f"diverged={diverged}  {rec['wall_s']:.1f}s")
 

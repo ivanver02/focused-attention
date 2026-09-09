@@ -43,7 +43,7 @@ WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
 mkdir -p logs runs_gpt2
 
-# Defaults, override them with --export=ALL,VAR=...
+# Defaults parameter values, use --export=ALL,VAR=...to override them
 MODEL="${MODEL:-gpt2-small}"
 MODE="${MODE:-qk}"
 P="${P:-4}"
@@ -56,9 +56,8 @@ LAMBADA="${LAMBADA:-}"                        # optional path to lambada_openai_
 LAMBADA_ARGS=""
 [ -n "$LAMBADA" ] && LAMBADA_ARGS="--lambada $LAMBADA" || true
 
-# GPUs actually allocated to this job. SLURM_GPUS_ON_NODE holds the count on
-# this node. Fall back to what CUDA can see (cgroup-isolated to the job),
-# then assume a full node of 8.
+# GPUs allocated to this job. SLURM_GPUS_ON_NODE holds the count on this node.
+# Fall back to what CUDA can see (cgroup-isolated to the job), then assume a full node of 8
 NGPU=${SLURM_GPUS_ON_NODE:-0}
 if [ "$NGPU" -le 0 ]; then
     NGPU=$( { nvidia-smi -L 2>/dev/null || true; } | wc -l )
@@ -76,5 +75,5 @@ time torchrun --standalone --nproc_per_node="$NGPU" src/train_gpt2.py \
     --compile \
     --out "$WORK/runs_gpt2"
 
-# fscratch is purged periodically, so copy the results back to HOME:
+# As fscratch is purged periodically, the results are copied back to HOME:
 cp -r "$WORK/runs_gpt2" "$HOME/focused_attention_results_gpt2_$(date +%F)" || true

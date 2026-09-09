@@ -8,7 +8,9 @@ clipping. The attention comes from lp_attention.py unchanged, so the Flash
 path and every value of p carry over from the char-level runs. The gpt2_small runs
 use seeds while char_level keeps the full cross-validation. The final model runs
 the HellaSwag and LAMBADA zero-shot evals on rank 0, and each run writes one
-JSON record in the schema stats_analysis.py already consumes.
+JSON record in the schema stats_analysis.py already consumes. Reruns are
+cheap: a run whose record already exists is skipped on every rank, and
+records are written with an atomic rename.
 
 Data: a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
 containing "train"/"val" (Karpathy build-nanogpt format). Pre-tokenized
@@ -343,6 +345,16 @@ def main():
     ap.add_argument("--lambada_limit", type=int, default=0,
                     help="cap on LAMBADA examples while iterating")
     args = ap.parse_args()
+    tag = f"{args.model}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
+
+    # A record that exists means this run is already done: resubmitting the
+    # sweep then only trains what is missing. Every rank checks (they share
+    # the filesystem) and all exit together, before DDP is initialized
+    rec_path = os.path.join(args.out, tag + ".json")
+    if os.path.exists(rec_path):
+        if int(os.environ.get("RANK", "0")) == 0:
+            print(f"[skip] {rec_path} already exists")
+        return
 
     # DDP: one process per GPU, device follows the local rank
     ddp = int(os.environ.get("RANK", -1)) != -1
@@ -475,10 +487,13 @@ def main():
                    best_val_loss=best, hellaswag_acc=hs, lambada_acc=lb,
                    diverged=diverged, wall_s=time.time() - t_start, val_history=val_hist)
         os.makedirs(args.out, exist_ok=True)
-        tag = f"{args.model}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
-        
-        with open(os.path.join(args.out, tag + ".json"), "w") as f:
+
+        # Atomic write: the rename lands the full record or nothing, so the
+        # skip check never sees a half-written file
+        tmp = rec_path + ".tmp"
+        with open(tmp, "w") as f:
             json.dump(rec, f, indent=2)
+        os.replace(tmp, rec_path)
         print(f"[done] {tag} best_val={best:.4f} hellaswag={hs} lambada={lb}")
 
     if ddp:
