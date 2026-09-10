@@ -22,7 +22,42 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from lp_attention import build_attention
+from lp_attention import build_attention, ATTN_IMPL_VERSION
+
+
+def record_staleness(rec_path):
+    """
+    Reason string when a stored record must not be reused, else None
+
+    Records written before the versioning existed carry no impl_version and are
+    treated as current; known-bad records were archived manually when the
+    RMSNorm gain was fixed. A record from an older implementation is archived
+    instead of deleted, so its data is preserved but it never blocks a rerun.
+    """
+    try:
+        with open(rec_path) as f:
+            rec = json.load(f)
+    except Exception as exc:
+        return f"unreadable record ({exc})"
+
+    version = rec.get("impl_version", ATTN_IMPL_VERSION)
+    if version != ATTN_IMPL_VERSION:
+        return f"impl_version={version}, expected {ATTN_IMPL_VERSION}"
+    return None
+
+
+def archive_record(rec_path, out_dir):
+    """Move a superseded record out of the analysis globs without deleting it"""
+    archive = os.path.join(out_dir, "archive")
+    os.makedirs(archive, exist_ok=True)
+    base = os.path.basename(rec_path)[:-len(".json")]
+    dest = os.path.join(archive, base + ".json")
+    n = 1
+    while os.path.exists(dest):
+        dest = os.path.join(archive, f"{base}.{n}.json")
+        n += 1
+    os.replace(rec_path, dest)
+    return dest
 
 
 class Block(nn.Module):
@@ -230,12 +265,17 @@ def main():
     if args.lr is not None:
         tag += f"_lr{args.lr:g}"
 
-    # A record that exists means this run is already done: resubmitting the
-    # array then only trains what is missing, and a diverged run counts as done
+    # A record that exists means this run is already done, provided it comes
+    # from the current attention implementation. Stale records are archived and
+    # retrained, so fixing the code never leaves an invalid result in place.
     rec_path = os.path.join(args.out, tag + ".json")
     if os.path.exists(rec_path):
-        print(f"[skip] {rec_path} already exists")
-        return
+        reason = record_staleness(rec_path)
+        if reason is None:
+            print(f"[skip] {rec_path} already exists")
+            return
+        archived = archive_record(rec_path, args.out)
+        print(f"[stale] archived {rec_path} ({reason}) to {archived}; retraining")
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -301,7 +341,7 @@ def main():
     # sweep from the main grid at analysis time
     rec = dict(arch=args.arch, mode=args.mode, p=args.p, fold=args.fold,
                seed=args.seed, lr=cfg["lr"], lr_override=args.lr is not None,
-               best_val_loss=best,
+               impl_version=ATTN_IMPL_VERSION, best_val_loss=best,
                final_train_loss=float(loss.item()) if not diverged else float("nan"),
                attn_entropy=ent, attn_logit_gap=gap, grad_norm_mean=gn_mean,
                diverged=diverged, wall_s=time.time() - t0,

@@ -22,7 +22,7 @@ MODE="${MODE:-qk}"
 P="${P:-4}"
 FOLD="${FOLD:-0}"
 SEED="${SEED:-0}"
-TOTAL_TOKENS="${TOTAL_TOKENS:-655360000}"   # 5000 pasos de 131,072 tokens
+TOTAL_TOKENS="${TOTAL_TOKENS:-655360000}"   # 5000 steps of 131,072 tokens
 MICRO="${MICRO:-16}"
 LAMBADA="${LAMBADA:-}"
 
@@ -37,6 +37,6 @@ python src/train_gpt2.py \
     --hellaswag "$WORK/data/hellaswag_val.jsonl" $LAMBADA_ARGS \
     --eff_batch_tokens 131072 \
     --total_tokens "$TOTAL_TOKENS" --micro_batch "$MICRO" \
-    --val_every 200 --val_steps 5 \
+    --val_every "${VAL_EVERY:-200}" --val_steps "${VAL_STEPS:-20}" \
     --compile \
     --out "$WORK/runs_gpt2"

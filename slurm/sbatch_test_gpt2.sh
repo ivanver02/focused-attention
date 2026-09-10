@@ -17,7 +17,7 @@ WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
 mkdir -p logs runs_test
 
-echo "Iniciando calibración rápida de GPT-2 Small en 1 GPU..."
+echo "Starting quick GPT-2 Small calibration on 1 GPU..."
 
 python src/train_gpt2.py \
     --model gpt2-small \

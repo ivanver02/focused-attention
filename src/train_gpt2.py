@@ -33,7 +33,42 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
 
-from lp_attention import build_attention 
+from lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION
+
+
+def record_staleness(rec_path):
+    """
+    Reason string when a stored record must not be reused, else None
+
+    Records written before the versioning existed carry no impl_version and are
+    treated as current; known-bad records were archived manually when the
+    RMSNorm gain was fixed. A record from an older implementation is archived
+    instead of deleted, so its data is preserved but it never blocks a rerun.
+    """
+    try:
+        with open(rec_path) as f:
+            rec = json.load(f)
+    except Exception as exc:
+        return f"unreadable record ({exc})"
+
+    version = rec.get("impl_version", ATTN_IMPL_VERSION)
+    if version != ATTN_IMPL_VERSION:
+        return f"impl_version={version}, expected {ATTN_IMPL_VERSION}"
+    return None
+
+
+def archive_record(rec_path, out_dir):
+    """Move a superseded record out of the analysis globs without deleting it"""
+    archive = os.path.join(out_dir, "archive")
+    os.makedirs(archive, exist_ok=True)
+    base = os.path.basename(rec_path)[:-len(".json")]
+    dest = os.path.join(archive, base + ".json")
+    n = 1
+    while os.path.exists(dest):
+        dest = os.path.join(archive, f"{base}.{n}.json")
+        n += 1
+    os.replace(rec_path, dest)
+    return dest
 
 
 @dataclass
@@ -115,6 +150,58 @@ class GPT(nn.Module):
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)),
                                    targets.view(-1), ignore_index=-1)
         return logits, loss
+
+    @torch.no_grad()
+    def attention_metrics(self, idx):
+        """
+        Mean attention entropy (nats) and mean top-1 minus top-2 logit gap,
+        averaged over heads and layers, from one eager forward pass
+
+        This is the token-level counterpart of the char probe in train_char.py
+        and covers only the fused families (qk, std); the baselines return NaN.
+        It recomputes the logits off the Flash path, as a diagnostic, not as a
+        training signal, so it never affects optimization.
+        """
+        T = idx.size(1)
+        pos = torch.arange(T, device=idx.device)
+        x = self.transformer.wte(idx) + self.transformer.wpe(pos)[None]
+        mask = torch.tril(torch.ones(T, T, device=idx.device, dtype=torch.bool))
+        ents, gaps = [], []
+
+        for blk in self.transformer.h:
+            a = blk.attn
+            if getattr(a, "family", None) not in ("qk", "std"):
+                x = blk(x)
+                continue
+
+            z = blk.ln_1(x)
+            B, Tt, C = z.shape
+            q, k, _ = a.qkv(z).split(C, dim=2)
+            q = q.view(B, Tt, a.n_head, a.d_k).transpose(1, 2)
+            k = k.view(B, Tt, a.n_head, a.d_k).transpose(1, 2)
+
+            if a.family == "qk":
+                q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
+                k = lp_normalize(k, a.p)
+                logits = q @ k.transpose(-1, -2)
+            else:
+                logits = (q @ k.transpose(-1, -2)) * a._std_scale
+
+            logits = logits.masked_fill(~mask, float("-inf"))
+            att = torch.softmax(logits, dim=-1)
+            ent = -(att * torch.log(att.clamp_min(1e-12))).sum(-1)
+            ents.append(ent.mean().item())
+
+            top2 = torch.topk(logits, k=2, dim=-1).values
+            gap = top2[..., 0] - top2[..., 1]
+            gap = gap[torch.isfinite(gap)]
+            if gap.numel():
+                gaps.append(gap.mean().item())
+
+            x = blk(x)
+
+        return (float(np.mean(ents)) if ents else float("nan"),
+                float(np.mean(gaps)) if gaps else float("nan"))
 
     def configure_optimizer(self, lr, weight_decay, betas, device):
         """
@@ -347,14 +434,21 @@ def main():
     args = ap.parse_args()
     tag = f"{args.model}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
 
-    # A record that exists means this run is already done: resubmitting the
-    # sweep then only trains what is missing. Every rank checks (they share
-    # the filesystem) and all exit together, before DDP is initialized
+    # A record that exists means this run is already done, provided it comes
+    # from the current attention implementation. Every rank reads the same
+    # record (they share the filesystem) and all decide together: current
+    # records skip, stale ones are archived by rank 0 and the run is redone.
     rec_path = os.path.join(args.out, tag + ".json")
+    rank_env = int(os.environ.get("RANK", "0"))
     if os.path.exists(rec_path):
-        if int(os.environ.get("RANK", "0")) == 0:
-            print(f"[skip] {rec_path} already exists")
-        return
+        reason = record_staleness(rec_path)
+        if reason is None:
+            if rank_env == 0:
+                print(f"[skip] {rec_path} already exists")
+            return
+        if rank_env == 0:
+            archived = archive_record(rec_path, args.out)
+            print(f"[stale] archived {rec_path} ({reason}) to {archived}; retraining")
 
     # DDP: one process per GPU, device follows the local rank
     ddp = int(os.environ.get("RANK", -1)) != -1
@@ -437,6 +531,7 @@ def main():
 
     t_start = time.time()
     val_hist, diverged = [], False
+    gn_sum, gn_n = 0.0, 0
     for step in range(max_steps):
         opt.zero_grad(set_to_none=True)
         loss_acc = 0.0
@@ -459,6 +554,9 @@ def main():
             diverged = True
             break
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        if torch.isfinite(norm):
+            gn_sum += float(norm)
+            gn_n += 1
 
         for g in opt.param_groups:
             g["lr"] = get_lr(step, args.max_lr, args.min_lr, args.warmup, max_steps)
@@ -481,10 +579,23 @@ def main():
                           limit=args.lambada_limit or None)
         best = min((h["val_loss"] for h in val_hist), default=float("nan"))
 
+        # Diagnostic attention metrics on one validation batch, eager and off
+        # the Flash path, for the token-level counterpart of the char probes
+        ent_m, gap_m = float("nan"), float("nan")
+        if args.mode in ("qk", "std"):
+            probe = ShardLoader(args.data, "val", 2, args.block_size, 0, 1, k=1)
+            px, _ = probe.next_batch()
+            px = px.to(device)
+            with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda"):
+                ent_m, gap_m = raw_model.attention_metrics(px)
+
         rec = dict(script="train_gpt2", model=args.model, mode=args.mode, p=args.p,
                    fold=args.fold, seed=args.seed, world=world,
                    total_tokens=args.total_tokens, max_steps=max_steps,
-                   best_val_loss=best, hellaswag_acc=hs, lambada_acc=lb,
+                   impl_version=ATTN_IMPL_VERSION, best_val_loss=best,
+                   attn_entropy=ent_m, attn_logit_gap=gap_m,
+                   grad_norm_mean=gn_sum / gn_n if gn_n else float("nan"),
+                   hellaswag_acc=hs, lambada_acc=lb,
                    diverged=diverged, wall_s=time.time() - t_start, val_history=val_hist)
         os.makedirs(args.out, exist_ok=True)
 

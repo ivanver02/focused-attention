@@ -110,9 +110,9 @@ def fig_bestval(recs, out_dir):
 
         ax.set_xticks(range(len(all_ks)))
         ax.set_xticklabels([plabel(p) for p in all_ks], rotation=30 if len(all_ks) > 8 else 0)
-        ax.set_xlabel("Exponente de norma $p$")
-        ax.set_ylabel("Mejor Pérdida de Validación")
-        ax.set_title(f"Mejor Pérdida de Validación vs $p$ ({arch})")
+        ax.set_xlabel("Norm exponent $p$")
+        ax.set_ylabel("Best validation loss")
+        ax.set_title(f"Best validation loss vs $p$ ({arch})")
         ax.legend(fontsize=7, loc="best")
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_bestval_{arch}")
@@ -145,20 +145,20 @@ def fig_fine_zoom(recs, out_dir):
         if (arch, "qk", 2.0) in d:
             p2_val = np.mean(d[(arch, "qk", 2.0)])
             ax.axhline(p2_val, color="#1f77b4", ls=":", alpha=0.5,
-                       label=f"Línea base QK $p=2.0$ ({p2_val:.4f})")
+                       label=f"QK baseline $p=2.0$ ({p2_val:.4f})")
         
         # Highlight empirical minimum of QK norm
         qk_fine = [(p, np.mean(d[(arch, "qk", p)])) for p in fine_ps if (arch, "qk", p) in d]
         if qk_fine:
             min_p, min_loss = min(qk_fine, key=lambda x: x[1])
             ax.plot(min_p, min_loss, marker="*", markersize=13, color="crimson",
-                    zorder=5, label=f"Mínimo QK: $p={min_p:g}$ ({min_loss:.4f})")
+                    zorder=5, label=f"QK minimum: $p={min_p:g}$ ({min_loss:.4f})")
 
         ax.set_xticks(fine_ps)
         ax.set_xticklabels([f"{p:g}" for p in fine_ps])
-        ax.set_xlabel("Exponente de norma $p$ (Rejilla Fina)")
-        ax.set_ylabel("Mejor Pérdida de Validación")
-        ax.set_title(f"Detalle Rejilla Fina $p \in [1.5, 3.0]$ ({arch})")
+        ax.set_xlabel("Norm exponent $p$ (fine grid)")
+        ax.set_ylabel("Best validation loss")
+        ax.set_title(rf"Fine-grid zoom $p \in [1.5, 3.0]$ ({arch})")
         ax.legend(fontsize=7, loc="best")
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_fine_zoom_{arch}")
@@ -192,9 +192,9 @@ def fig_curves(recs, out_dir):
             plotted += 1
 
         if plotted:
-            ax.set_xlabel("Iteración")
-            ax.set_ylabel("Pérdida de Validación")
-            ax.set_title(f"Curvas de Aprendizaje: {arch} / {mode}")
+            ax.set_xlabel("Iteration")
+            ax.set_ylabel("Validation loss")
+            ax.set_title(f"Learning curves: {arch} / {mode}")
             ax.legend(fontsize=6, title="$p$", title_fontsize=7, loc="upper right")
             fig.tight_layout()
             save_both(fig, out_dir, f"fig_curves_{arch}_{mode}")
@@ -213,9 +213,9 @@ def fig_curves(recs, out_dir):
                 lw = 2.0 if p == 2.25 else 1.2
                 ls = "-" if p == 2.25 else ("--" if p == 2.0 else ":")
                 ax.plot(iters, mean, label=plabel(p), linewidth=lw, linestyle=ls)
-            ax.set_xlabel("Iteración")
-            ax.set_ylabel("Pérdida de Validación")
-            ax.set_title(f"Trayectorias en Rejilla Fina: {arch} / {mode}")
+            ax.set_xlabel("Iteration")
+            ax.set_ylabel("Validation loss")
+            ax.set_title(f"Fine-grid trajectories: {arch} / {mode}")
             ax.legend(fontsize=7, title="$p$", title_fontsize=7, loc="upper right")
             fig.tight_layout()
             save_both(fig, out_dir, f"fig_curves_fine_{arch}_{mode}")
@@ -238,9 +238,9 @@ def fig_metrics(recs, out_dir):
 
     for arch, bymode in metrics.items():
         fig, axes = plt.subplots(1, 3, figsize=(11.5, 3.2))
-        names = {"attn_entropy": "Entropía de Atención (nats)",
-                 "attn_logit_gap": "Logit Gap (max - mean)",
-                 "grad_norm_mean": "Norma Gradiente (antes de clip)"}
+        names = {"attn_entropy": "Attention entropy (nats)",
+                 "attn_logit_gap": "Logit gap (top1 - top2)",
+                 "grad_norm_mean": "Gradient norm (before clipping)"}
         
         for ax, key in zip(axes, ("attn_entropy", "attn_logit_gap", "grad_norm_mean")):
             all_ps = sorted({p for mode in bymode for p in bymode[mode][key]})
@@ -260,7 +260,7 @@ def fig_metrics(recs, out_dir):
             ax.set_ylabel(names[key])
 
         axes[0].legend(fontsize=7)
-        fig.suptitle(f"Métricas Internas de Atención ({arch})", y=1.02)
+        fig.suptitle(f"Internal attention metrics ({arch})", y=1.02)
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_metrics_{arch}")
         plt.close(fig)
@@ -301,15 +301,15 @@ def fig_lr_stability(recs, out_dir):
         ax2.plot(lrs, frac, style, color=col, label=lbl)
 
     ax1.set_xscale("log")
-    ax1.set_xlabel("Tasa de Aprendizaje (LR)")
-    ax1.set_ylabel("Mejor Pérdida de Validación")
-    ax1.set_title("Pérdida vs Tasa de Aprendizaje")
+    ax1.set_xlabel("Learning rate (LR)")
+    ax1.set_ylabel("Best validation loss")
+    ax1.set_title("Loss vs learning rate")
     ax1.legend(fontsize=7)
 
     ax2.set_xscale("log")
-    ax2.set_xlabel("Tasa de Aprendizaje (LR)")
-    ax2.set_ylabel("Fracción Divergida")
-    ax2.set_title("Fracción de Divergencia vs LR")
+    ax2.set_xlabel("Learning rate (LR)")
+    ax2.set_ylabel("Divergence fraction")
+    ax2.set_title("Divergence fraction vs LR")
     ax2.legend(fontsize=7)
 
     fig.tight_layout()
@@ -355,8 +355,8 @@ def fig_scale_trend(recs, out_dir):
 
     ax.set_xticks(range(len(scales)))
     ax.set_xticklabels(scales)
-    ax.set_ylabel(r"Mejora frente a $p=2$: $L^\star(2) - L^\star(p^{\ast})$")
-    ax.set_title("Mejora Máxima sobre $p=2$ por Escala de Modelo")
+    ax.set_ylabel(r"Improvement over $p=2$: $L^\star(2) - L^\star(p^{\ast})$")
+    ax.set_title("Maximum improvement over $p=2$ by model scale")
     ax.legend(fontsize=7)
     fig.tight_layout()
     save_both(fig, out_dir, "fig_scale_trend")

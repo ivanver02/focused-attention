@@ -20,6 +20,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+# Bump this whenever the attention math changes. Run records store the version
+# they were produced with, and the trainers archive (never delete) a record
+# whose version is older before retraining it, so a code fix cannot be masked
+# by the run cache.
+ATTN_IMPL_VERSION = 1
+
+
 def lp_normalize(x: torch.Tensor, p: float, dim: int = -1, eps: float = 1e-12) -> torch.Tensor:
     """Lp normalization of each row, stable for large p and for p = inf"""
 
@@ -55,6 +62,7 @@ class LpCausalSelfAttention(nn.Module):
         self.d_k = d_model // n_head
         self.p = float(p)
         self.mode = mode
+        self.family = mode
         self.dropout = dropout
 
         self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
@@ -110,12 +118,20 @@ class RMSNormQKAttention(LpCausalSelfAttention):
     """
     QK normalization with RMSNorm instead of Lp
 
-    RMSNorm on q,k is L2 normalization up to a learned gain per dimension, and
-    the head gain absorbs the scale, so it dispatches to Flash, like the qk mode.
+    RMSNorm leaves each row with unit root-mean-square, that is, an L2 norm of
+    sqrt(d_k). The per-head gain must therefore start at d_k^{-1/2} so the
+    initial logits have the same scale as in the Lp family, where unit-norm
+    rows are multiplied by sqrt(d_k). This is the standard QK-norm input
+    convention (normalized q,k plus the 1/sqrt(d_k) temperature), and the
+    learned per-dimension gains absorb any deviation. It dispatches to Flash,
+    like the qk mode.
     """
 
     def __init__(self, d_model, n_head, dropout=0.0, **kw):
-        super().__init__(d_model, n_head, p=2.0, mode="qk", dropout=dropout)
+        alpha_init = (d_model // n_head) ** -0.5
+        super().__init__(d_model, n_head, p=2.0, mode="qk",
+                         dropout=dropout, alpha_init=alpha_init)
+        self.family = "rmsnorm_qk"
 
         # Learned gains on q and k, one per dimension
         self.g_q = nn.Parameter(torch.ones(self.d_k))
@@ -155,6 +171,7 @@ class ImplicitKernelAttention(nn.Module):
         assert d_model % n_head == 0
         self.n_head, self.d_k = n_head, d_model // n_head
         self.p = float(p)
+        self.family = "ika"
         self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
         self.proj = nn.Linear(d_model, d_model, bias=False)
         self.drop = nn.Dropout(dropout)

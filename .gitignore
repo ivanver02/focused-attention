@@ -8,6 +8,8 @@ __pycache__/
 runs/
 runs_gpt2/
 runs_test/
+runs_invalid/
+runs_gpt2_invalid/
 logs/
 runs_manifest.txt
 runs_manifest_fine.txt

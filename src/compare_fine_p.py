@@ -32,9 +32,9 @@ def main():
     for arch in ["nanogpt", "mingpt"]:
         for mode in ["qk", "std"]:
             print(f"\n{'='*75}")
-            print(f"   ARCH: {arch.upper()} | MODE: {mode.upper()}  (Análisis fino alrededor de p=2)")
+            print(f"   ARCH: {arch.upper()} | MODE: {mode.upper()}  (fine-grid analysis around p=2)")
             print(f"{'='*75}")
-            print(f"{'p':>6} | {'n':>3} | {'Mean Loss':>9} | {'Std':>7} | {'Mejora vs p=2':>13} | {'t-test p':>9} | {'Entropía':>8}")
+            print(f"{'p':>6} | {'n':>3} | {'Mean Loss':>9} | {'Std':>7} | {'Improv vs p=2':>13} | {'t-test p':>9} | {'Entropy':>8}")
             print(f"{'-'*75}")
 
             base_runs = by_config.get((arch, mode, 2.0), {})
@@ -43,7 +43,7 @@ def main():
                 runs = by_config.get((arch, mode, p), {})
                 n = len(runs)
                 if n == 0:
-                    print(f"{p:>6.2f} | {'0':>3} | {'(pendiente)':>9} |")
+                    print(f"{p:>6.2f} | {'0':>3} | {'(pending)':>9} |")
                     continue
 
                 losses = [r["best_val_loss"] for r in runs.values()]
@@ -59,7 +59,7 @@ def main():
                 else:
                     common = set(runs.keys()) & set(base_runs.keys())
                     if len(common) >= 5:
-                        # Mejora positiva = menor pérdida que p=2
+                        # A positive improvement means a lower loss than p=2
                         diffs = [base_runs[k]["best_val_loss"] - runs[k]["best_val_loss"] for k in common]
                         mean_diff = np.mean(diffs)
                         sign = "+" if mean_diff > 0 else ""
