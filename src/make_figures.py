@@ -69,6 +69,31 @@ def agg_best(recs):
     return d
 
 
+def _style_axis(ax, xrot=0):
+    ax.grid(axis="y", color="#d6d6d6", linewidth=0.7, alpha=0.9)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(labelsize=10)
+    if xrot:
+        for t in ax.get_xticklabels():
+            t.set_rotation(xrot)
+            t.set_ha("right")
+
+
+def _band(ax, xs, mean, err, color):
+    """Mean +/- one standard error as a light band instead of error bars"""
+    ax.fill_between(xs, mean - err, mean + err, color=color, alpha=0.16,
+                    linewidth=0, zorder=1)
+
+
+def _note(ax, x, y, text, dx, dy, color):
+    ax.annotate(text, (x, y), textcoords="offset points", xytext=(dx, dy),
+                ha="center", fontsize=8.5, color=color, zorder=6,
+                bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="none",
+                          alpha=0.85))
+
+
 def fig_bestval(recs, out_dir):
     d = agg_best(recs)
     for arch in sorted({k[0] for k in d}):
@@ -76,23 +101,33 @@ def fig_bestval(recs, out_dir):
         if not all_ks:
             continue
 
-        fig_w = 6.5 if len(all_ks) > 8 else 5.2
-        fig, ax = plt.subplots(figsize=(fig_w, 3.5))
+        plt.rcParams.update({"font.size": 11})
+        fig, ax = plt.subplots(figsize=(7.2, 4.2))
         
-        for mode, style, col in [("qk", "o-", "#1f77b4"), ("std", "s--", "#ff7f0e")]:
+        for mode, marker, ls, col, label in [
+                ("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
+                ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)")]:
             ks = sorted({k[2] for k in d if k[0] == arch and k[1] == mode})
             if not ks:
                 continue
-            m = [np.mean(d[(arch, mode, p)]) for p in ks]
-            s = [np.std(d[(arch, mode, p)], ddof=1) if len(d[(arch, mode, p)]) > 1 else 0.0 for p in ks]
-            xs = [xpos(p, all_ks) for p in ks]
-            ax.errorbar(xs, m, yerr=s, fmt=style, color=col, capsize=3,
-                        label="QK norm (Focused)" if mode == "qk" else "Standard ($d_k^{1/p}$)")
-            for x, p, v in zip(xs, ks, m):
-                # Annotate key points to keep graph readable
-                if len(all_ks) <= 8 or p in (1.0, 2.0, 2.25, 4.0, 8.0, float("inf")):
-                    ax.annotate(f"{v:.4f}", (x, v), textcoords="offset points",
-                                xytext=(0, 6), ha="center", fontsize=6.5)
+            vals = [d[(arch, mode, p)] for p in ks]
+            m = np.array([np.mean(v) for v in vals])
+            se = np.array([np.std(v, ddof=1) / math.sqrt(len(v)) if len(v) > 1 else 0.0
+                           for v in vals])
+            xs = np.array([xpos(p, all_ks) for p in ks], dtype=float)
+            _band(ax, xs, m, se, col)
+            ax.plot(xs, m, marker=marker, linestyle=ls, color=col, linewidth=1.7,
+                    markersize=5.5, markeredgecolor="white", markeredgewidth=0.8,
+                    label=label, zorder=3)
+
+        # Only the points that carry the story are annotated
+        for mode, p, col, dy in (("qk", 1.0, "#1f77b4", 9),
+                                 ("qk", 2.25, "#1f77b4", 9),
+                                 ("std", 2.0, "#b35c1e", -17),
+                                 ("std", float("inf"), "#b35c1e", -17)):
+            if (arch, mode, p) in d:
+                _note(ax, xpos(p, all_ks), np.mean(d[(arch, mode, p)]),
+                      f"{np.mean(d[(arch, mode, p)]):.4f}", 0, dy, col)
                 
         rms = [r for r in recs if r["arch"] == arch and r["mode"] == "rmsnorm_qk"
                and not r["diverged"] and not r.get("lr_override", False)]
@@ -109,11 +144,14 @@ def fig_bestval(recs, out_dir):
                        label=f"IKA Song et al. ({ika_mean:.4f})")
 
         ax.set_xticks(range(len(all_ks)))
-        ax.set_xticklabels([plabel(p) for p in all_ks], rotation=30 if len(all_ks) > 8 else 0)
+        ax.set_xticklabels([plabel(p) for p in all_ks])
+        _style_axis(ax, xrot=30 if len(all_ks) > 8 else 0)
         ax.set_xlabel("Norm exponent $p$")
         ax.set_ylabel("Best validation loss")
-        ax.set_title(f"Best validation loss vs $p$ ({arch})")
-        ax.legend(fontsize=7, loc="best")
+        ax.set_title(f"Best validation loss vs $p$ ({arch})", fontsize=12)
+        ax.legend(fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.26),
+                  ncol=3, frameon=False, title=r"Shaded: $\pm$1 SEM across runs",
+                  title_fontsize=8.5)
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_bestval_{arch}")
         plt.close(fig)
@@ -127,39 +165,55 @@ def fig_fine_zoom(recs, out_dir):
         if len(fine_ps) < 3:
             continue
 
-        fig, ax = plt.subplots(figsize=(6.2, 3.6))
+        plt.rcParams.update({"font.size": 11})
+        fig, ax = plt.subplots(figsize=(7.0, 4.2))
         
-        for mode, style, col in [("qk", "o-", "#1f77b4"), ("std", "s--", "#ff7f0e")]:
+        for mode, marker, ls, col, label in [
+                ("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
+                ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)")]:
             ks = sorted({k[2] for k in d if k[0] == arch and k[1] == mode and 1.5 <= k[2] <= 3.0})
             if not ks:
                 continue
-            m = [np.mean(d[(arch, mode, p)]) for p in ks]
-            s = [np.std(d[(arch, mode, p)], ddof=1) if len(d[(arch, mode, p)]) > 1 else 0.0 for p in ks]
-            ax.errorbar(ks, m, yerr=s, fmt=style, color=col, capsize=3.5,
-                        label="QK norm (Focused)" if mode == "qk" else "Standard ($d_k^{1/p}$)")
-            for p, v in zip(ks, m):
-                ax.annotate(f"{v:.4f}", (p, v), textcoords="offset points",
-                            xytext=(0, 6), ha="center", fontsize=7)
+            vals = [d[(arch, mode, p)] for p in ks]
+            m = np.array([np.mean(v) for v in vals])
+            se = np.array([np.std(v, ddof=1) / math.sqrt(len(v)) if len(v) > 1 else 0.0
+                           for v in vals])
+            _band(ax, np.array(ks, dtype=float), m, se, col)
+            ax.plot(ks, m, marker=marker, linestyle=ls, color=col, linewidth=1.7,
+                    markersize=5.5, markeredgecolor="white", markeredgewidth=0.8,
+                    label=label, zorder=3)
 
-        # Baseline horizontal reference at p=2.0 for QK norm
+        # Faint reference at the Euclidean QK baseline
         if (arch, "qk", 2.0) in d:
-            p2_val = np.mean(d[(arch, "qk", 2.0)])
-            ax.axhline(p2_val, color="#1f77b4", ls=":", alpha=0.5,
-                       label=f"QK baseline $p=2.0$ ({p2_val:.4f})")
+            ax.axhline(np.mean(d[(arch, "qk", 2.0)]), color="#1f77b4", ls=":",
+                       linewidth=1.0, alpha=0.55, zorder=1)
         
-        # Highlight empirical minimum of QK norm
+        # Empirical minimum of QK norm and a corner box with the key numbers
         qk_fine = [(p, np.mean(d[(arch, "qk", p)])) for p in fine_ps if (arch, "qk", p) in d]
+        box = []
         if qk_fine:
             min_p, min_loss = min(qk_fine, key=lambda x: x[1])
-            ax.plot(min_p, min_loss, marker="*", markersize=13, color="crimson",
-                    zorder=5, label=f"QK minimum: $p={min_p:g}$ ({min_loss:.4f})")
+            ax.plot(min_p, min_loss, marker="*", markersize=15, color="crimson",
+                    markeredgecolor="white", markeredgewidth=0.8, zorder=5,
+                    label="QK minimum")
+            box.append(f"QK min:   p={min_p:g}   {min_loss:.4f}")
+        if (arch, "qk", 2.0) in d:
+            box.append(f"QK p=2:            {np.mean(d[(arch, 'qk', 2.0)]):.4f}")
+        if box:
+            ax.text(0.025, 0.03, "\n".join(box), transform=ax.transAxes,
+                    fontsize=9, va="bottom", ha="left", zorder=6,
+                    bbox=dict(boxstyle="round,pad=0.35", fc="white",
+                              ec="#cccccc", alpha=0.95))
 
         ax.set_xticks(fine_ps)
         ax.set_xticklabels([f"{p:g}" for p in fine_ps])
+        _style_axis(ax)
         ax.set_xlabel("Norm exponent $p$ (fine grid)")
         ax.set_ylabel("Best validation loss")
-        ax.set_title(rf"Fine-grid zoom $p \in [1.5, 3.0]$ ({arch})")
-        ax.legend(fontsize=7, loc="best")
+        ax.set_title(rf"Fine-grid zoom $p \in [1.5, 3.0]$ ({arch})", fontsize=12)
+        ax.legend(fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.26),
+                  ncol=3, frameon=False, title=r"Shaded: $\pm$1 SEM across runs",
+                  title_fontsize=8.5)
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_fine_zoom_{arch}")
         plt.close(fig)
