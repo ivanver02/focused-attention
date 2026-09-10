@@ -7,10 +7,13 @@ __pycache__/
 # Generated experiment artifacts
 runs/
 runs_gpt2/
+runs_test/
 logs/
 runs_manifest.txt
+runs_manifest_fine.txt
 stats_report.txt
 *.job
+bench_speed.json
 
 # Data
 data/
