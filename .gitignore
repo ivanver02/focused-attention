@@ -21,6 +21,8 @@ stats_report.txt
 bench_speed.json
 *.ckpt
 *.ckpt.tmp
+*.resume.r*
+checkpoints/
 
 # Data
 data/

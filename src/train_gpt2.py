@@ -78,6 +78,20 @@ def archive_record(rec_path, out_dir):
 
 
 CKPT_VERSION = 1
+CKPT_MARGIN = 180
+
+
+def _slurm_deadline(margin=CKPT_MARGIN):
+    end = os.environ.get("SLURM_JOB_END_TIME")
+    if end and end.isdigit() and int(end) > 0:
+        return int(end) - margin
+    start, limit = os.environ.get("SLURM_JOB_START_TIME"), os.environ.get("SLURM_JOB_TIME_LIMIT")
+    try:
+        if int(start) > 0 and int(limit) > 0:
+            return int(start) + int(limit) - margin
+    except (TypeError, ValueError):
+        pass
+    return None
 
 
 def _ckpt_path(out_dir, tag):
@@ -457,6 +471,8 @@ def main():
     ap.add_argument("--data", required=True,
                     help="directory of FineWeb-Edu .npy token shards")
     ap.add_argument("--out", required=True, help="directory for the run records")
+    ap.add_argument("--ckpt_dir", default="",
+                    help="directory for checkpoints, default <out>/checkpoints")
 
     # Data budget
     ap.add_argument("--total_tokens", type=float, default=10e9,
@@ -589,43 +605,75 @@ def main():
         model.train()
         return (tot / args.val_steps).item()
 
-    ckpt_path = _ckpt_path(args.out, tag)
-    use_ckpt = args.ckpt_secs > 0 and world == 1
-    if args.ckpt_secs > 0 and world > 1 and master:
-        print("[warn] mid-run checkpoints disabled for world>1 (per-rank state not saved)")
+    ckpt_dir = args.ckpt_dir or os.path.join(args.out, "checkpoints")
+    ckpt_path = _ckpt_path(ckpt_dir, tag)
+    use_ckpt = args.ckpt_secs > 0
+    resume_path = lambda r: os.path.join(ckpt_dir, f"{tag}.resume.r{r}")
+    deadline = _slurm_deadline() if use_ckpt else None
     ckpt_cfg = dict(model=args.model, mode=args.mode, p=args.p, fold=args.fold,
                     seed=args.seed, k=args.k, block_size=args.block_size,
                     micro_batch=args.micro_batch,
                     eff_batch_tokens=args.eff_batch_tokens,
                     total_tokens=args.total_tokens,
                     max_lr=args.max_lr, min_lr=args.min_lr, warmup=args.warmup,
-                    val_every=args.val_every, val_steps=args.val_steps)
+                    val_every=args.val_every, val_steps=args.val_steps, world=world)
     start_step, elapsed_prev = 0, 0.0
-    val_hist, diverged = [], False
+    val_hist, diverged, stopped_early = [], False, False
     gn_sum, gn_n = 0.0, 0
-    if use_ckpt and os.path.exists(ckpt_path):
+
+    def bcast(value):
+        if not ddp:
+            return value
+        flag = torch.tensor([1 if value else 0], device=device)
+        dist.broadcast(flag, src=0)
+        return bool(flag.item())
+
+    def save_all(step):
+        if master:
+            save_checkpoint(ckpt_path, dict(
+                ckpt_version=CKPT_VERSION, impl_version=ATTN_IMPL_VERSION,
+                config=ckpt_cfg, data_dir=args.data, step=step,
+                model=state_model.state_dict(), optimizer=opt.state_dict(),
+                val_hist=val_hist, gn_sum=gn_sum, gn_n=gn_n,
+                elapsed_s=time.time() - t_start))
+        save_checkpoint(resume_path(rank), dict(
+            ckpt_version=CKPT_VERSION, impl_version=ATTN_IMPL_VERSION,
+            config=ckpt_cfg, data_dir=args.data, step=step,
+            train_loader=train_loader.state_dict(),
+            val_loader=val_loader.state_dict(),
+            rng_torch=torch.get_rng_state(), rng_numpy=np.random.get_state(),
+            rng_cuda=torch.cuda.get_rng_state_all() if dev_type == "cuda" else None))
+
+    ok_resume = False
+    if use_ckpt and os.path.exists(ckpt_path) and master:
         ck = load_checkpoint(ckpt_path)
-        if (ck and ck.get("ckpt_version") == CKPT_VERSION
-                and ck.get("impl_version") == ATTN_IMPL_VERSION
-                and ck.get("config") == ckpt_cfg
-                and ck.get("data_dir") == args.data):
-            state_model.load_state_dict(ck["model"])
-            opt.load_state_dict(ck["optimizer"])
-            train_loader.load_state_dict(ck["train_loader"])
-            val_loader.load_state_dict(ck["val_loader"])
-            start_step = ck["step"]
-            val_hist = ck["val_hist"]
-            gn_sum, gn_n = ck["gn_sum"], ck["gn_n"]
-            elapsed_prev = ck.get("elapsed_s", 0.0)
-            torch.set_rng_state(ck["rng_torch"])
-            np.random.set_state(ck["rng_numpy"])
-            if dev_type == "cuda" and ck.get("rng_cuda") is not None:
-                torch.cuda.set_rng_state_all(ck["rng_cuda"])
-            if master:
-                print(f"[resume] {tag} from step {start_step}/{max_steps} "
-                      f"(elapsed {elapsed_prev:.0f}s)")
-        elif master:
+        ok_resume = bool(
+            ck and ck.get("ckpt_version") == CKPT_VERSION
+            and ck.get("impl_version") == ATTN_IMPL_VERSION
+            and ck.get("config") == ckpt_cfg
+            and ck.get("data_dir") == args.data
+            and all(os.path.exists(resume_path(r)) for r in range(world)))
+        if ck and not ok_resume:
             print(f"[warn] ignoring incompatible checkpoint {ckpt_path}")
+    ok_resume = bcast(ok_resume)
+    if ok_resume:
+        ck = load_checkpoint(ckpt_path)
+        rs = load_checkpoint(resume_path(rank))
+        state_model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["optimizer"])
+        train_loader.load_state_dict(rs["train_loader"])
+        val_loader.load_state_dict(rs["val_loader"])
+        start_step = ck["step"]
+        val_hist = ck["val_hist"]
+        gn_sum, gn_n = ck["gn_sum"], ck["gn_n"]
+        elapsed_prev = ck.get("elapsed_s", 0.0)
+        torch.set_rng_state(rs["rng_torch"])
+        np.random.set_state(rs["rng_numpy"])
+        if dev_type == "cuda" and rs.get("rng_cuda") is not None:
+            torch.cuda.set_rng_state_all(rs["rng_cuda"])
+        if master:
+            print(f"[resume] {tag} from step {start_step}/{max_steps} "
+                  f"(elapsed {elapsed_prev:.0f}s)")
 
     t_start = time.time() - elapsed_prev
     last_ckpt = time.time()
@@ -668,28 +716,37 @@ def main():
                 print(f"step {step+1}/{max_steps} val {vl:.4f} "
                       f"gradnorm {norm:.2f} {tok_s:,.0f} tok/s")
 
-        if use_ckpt and master and (time.time() - last_ckpt) >= args.ckpt_secs:
-            save_checkpoint(ckpt_path, dict(
-                ckpt_version=CKPT_VERSION, impl_version=ATTN_IMPL_VERSION,
-                config=ckpt_cfg, data_dir=args.data, step=step + 1,
-                model=state_model.state_dict(), optimizer=opt.state_dict(),
-                val_hist=val_hist, gn_sum=gn_sum, gn_n=gn_n,
-                train_loader=train_loader.state_dict(),
-                val_loader=val_loader.state_dict(),
-                rng_torch=torch.get_rng_state(), rng_numpy=np.random.get_state(),
-                rng_cuda=torch.cuda.get_rng_state_all() if dev_type == "cuda" else None,
-                elapsed_s=time.time() - t_start))
-            last_ckpt = time.time()
-            print(f"[ckpt] {tag} step {step+1}/{max_steps}")
+        if use_ckpt:
+            stop = bcast(time.time() >= deadline) if deadline is not None else False
+            if stop and (step + 1) < max_steps:
+                stopped_early = True
+                save_all(step + 1)
+                if master:
+                    print(f"[walltime] {tag} saved at step {step+1}/{max_steps}; "
+                          f"resubmit to continue")
+                break
+            if bcast(master and (time.time() - last_ckpt) >= args.ckpt_secs):
+                save_all(step + 1)
+                last_ckpt = time.time()
+                if master:
+                    print(f"[ckpt] {tag} step {step+1}/{max_steps}")
 
-    if use_ckpt and master and os.path.exists(ckpt_path):
-        try:
-            os.remove(ckpt_path)
-        except OSError:
-            pass
+    # A finished run drops the resume point; a stopped or killed one keeps it
+    if use_ckpt and not stopped_early:
+        for r in range(world):
+            try:
+                os.remove(resume_path(r))
+            except OSError:
+                pass
+        if master:
+            try:
+                os.remove(ckpt_path)
+            except OSError:
+                pass
 
-    # Downstream evals and the run record, rank 0 only
-    if master:
+    # Downstream evals and the run record, rank 0 only, and only when the run
+    # actually finished (a walltime stop keeps the checkpoint for the next job)
+    if master and not stopped_early:
         hs = lb = None
         if not diverged:
             hs = eval_hellaswag(raw_model, args.hellaswag, device, enc,
@@ -729,6 +786,8 @@ def main():
 
     if ddp:
         dist.destroy_process_group()
+    if stopped_early:
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

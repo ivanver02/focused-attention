@@ -15,7 +15,7 @@ export PATH="$FSCRATCH/conda_envs/lp/bin:$PATH"
 
 WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
-mkdir -p logs runs_gpt2
+mkdir -p logs runs_gpt2 checkpoints
 
 MODEL="${MODEL:-gpt2-small}"
 MODE="${MODE:-qk}"
@@ -31,7 +31,7 @@ LAMBADA_ARGS=""
 
 echo "run: model=$MODEL mode=$MODE p=$P fold=$FOLD seed=$SEED tokens=$TOTAL_TOKENS"
 
-python src/train_gpt2.py \
+if python src/train_gpt2.py \
     --model "$MODEL" --mode "$MODE" --p "$P" --fold "$FOLD" --seed "$SEED" \
     --data "$WORK/data/edu_fineweb10B" \
     --hellaswag "$WORK/data/hellaswag_val.jsonl" $LAMBADA_ARGS \
@@ -39,4 +39,23 @@ python src/train_gpt2.py \
     --total_tokens "$TOTAL_TOKENS" --micro_batch "$MICRO" \
     --val_every "${VAL_EVERY:-200}" --val_steps "${VAL_STEPS:-20}" \
     --compile \
-    --out "$WORK/runs_gpt2"
+    --out "$WORK/runs_gpt2" --ckpt_dir "$WORK/checkpoints"
+then
+    code=0
+else
+    code=$?
+fi
+
+# Exit code 3 means the trainer stopped cleanly at the walltime with a fresh
+# checkpoint; requeue so the run continues from where it left off
+if [ "${AUTO_REQUEUE:-1}" = "1" ] && [ "$code" -eq 3 ]; then
+    end="${SLURM_JOB_END_TIME:-0}"; start="${SLURM_JOB_START_TIME:-0}"
+    if [ "${end:-0}" -gt 0 ] 2>/dev/null && [ "${start:-0}" -gt 0 ] 2>/dev/null; then
+        secs=$((end - start))
+    else
+        secs=7200
+    fi
+    printf -v TL '%02d:%02d:%02d' $((secs / 3600)) $(((secs % 3600) / 60)) $((secs % 60))
+    echo "[auto] run not finished; resubmitting with --time=$TL"
+    sbatch --export=ALL --time="$TL" "$WORK/slurm/sbatch_picasso_gpt2.sh"
+fi
