@@ -570,7 +570,7 @@ def main():
     raw_model = model
     state_model = model
 
-    if args.compile and args.mode in ("qk", "std"):   # ika runs eager, no compile
+    if args.compile and args.mode in ("qk", "std", "rmsnorm_qk"):   # ika runs eager, no compile
         model = torch.compile(model)
     if ddp:
         model = DDP(model, device_ids=[local_rank])

@@ -24,14 +24,23 @@ FOLD="${FOLD:-0}"
 SEED="${SEED:-0}"
 TOTAL_TOKENS="${TOTAL_TOKENS:-655360000}"   # 5000 steps of 131,072 tokens
 MICRO="${MICRO:-16}"
+NGPU="${NGPU:-1}"
+CPUS="${CPUS:-8}"
+MEM="${MEM:-32gb}"
 LAMBADA="${LAMBADA:-$WORK/data/lambada_openai_val.jsonl}"
 
 LAMBADA_ARGS=""
 [ -f "$LAMBADA" ] && LAMBADA_ARGS="--lambada $LAMBADA" || true
 
-echo "run: model=$MODEL mode=$MODE p=$P fold=$FOLD seed=$SEED tokens=$TOTAL_TOKENS"
+if [ "$NGPU" -gt 1 ]; then
+    LAUNCH="torchrun --standalone --nproc_per_node=$NGPU"
+else
+    LAUNCH="python"
+fi
 
-if python src/train_gpt2.py \
+echo "run: model=$MODEL mode=$MODE p=$P fold=$FOLD seed=$SEED tokens=$TOTAL_TOKENS ngpu=$NGPU"
+
+if $LAUNCH src/train_gpt2.py \
     --model "$MODEL" --mode "$MODE" --p "$P" --fold "$FOLD" --seed "$SEED" \
     --data "$WORK/data/edu_fineweb10B" \
     --hellaswag "$WORK/data/hellaswag_val.jsonl" $LAMBADA_ARGS \
@@ -57,5 +66,7 @@ if [ "${AUTO_REQUEUE:-1}" = "1" ] && [ "$code" -eq 3 ]; then
     fi
     printf -v TL '%02d:%02d:%02d' $((secs / 3600)) $(((secs % 3600) / 60)) $((secs % 60))
     echo "[auto] run not finished; resubmitting with --time=$TL"
-    sbatch --export=ALL --time="$TL" "$WORK/slurm/sbatch_picasso_gpt2.sh"
+    sbatch --export=ALL --time="$TL" \
+        --gres=gpu:$NGPU --cpus-per-task=$CPUS --mem=$MEM \
+        "$WORK/slurm/sbatch_picasso_gpt2.sh"
 fi
