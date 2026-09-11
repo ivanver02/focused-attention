@@ -116,20 +116,19 @@ class LpCausalSelfAttention(nn.Module):
 
 class RMSNormQKAttention(LpCausalSelfAttention):
     """
-    QK normalization with RMSNorm instead of Lp
+    QK normalization with RMSNorm, generalized to Lp through the p exponent
 
-    RMSNorm leaves each row with unit root-mean-square, that is, an L2 norm of
-    sqrt(d_k). The per-head gain must therefore start at d_k^{-1/2} so the
-    initial logits have the same scale as in the Lp family, where unit-norm
-    rows are multiplied by sqrt(d_k). This is the standard QK-norm input
-    convention (normalized q,k plus the 1/sqrt(d_k) temperature), and the
-    learned per-dimension gains absorb any deviation. It dispatches to Flash,
-    like the qk mode.
+    RMSNorm is the p=2 case of Lp normalization up to the d_k^{1/p} scale that
+    keeps each row at the norm RMSNorm gives it (unit root-mean-square, so an
+    L2 norm of sqrt(d_k)). The per-head gain therefore starts at d_k^{-1/2} so
+    the initial logits match the Lp family, and the learned per-dimension gains
+    absorb any deviation. p=2 stays bit-identical to plain RMSNorm; p != 2 uses
+    the Lp norm with the same gains. It dispatches to Flash, like the qk mode.
     """
 
-    def __init__(self, d_model, n_head, dropout=0.0, **kw):
+    def __init__(self, d_model, n_head, p=2.0, dropout=0.0, **kw):
         alpha_init = (d_model // n_head) ** -0.5
-        super().__init__(d_model, n_head, p=2.0, mode="qk",
+        super().__init__(d_model, n_head, p=p, mode="qk",
                          dropout=dropout, alpha_init=alpha_init)
         self.family = "rmsnorm_qk"
 
@@ -140,6 +139,15 @@ class RMSNormQKAttention(LpCausalSelfAttention):
     def _rms(self, x):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-8)
 
+    def _norm(self, x):
+        """
+        p=2 is bit-identical to plain RMSNorm so the existing p=2 records stay
+        valid; every other p uses the Lp norm with the same d_k^{1/p} scale
+        """
+        if self.p == 2.0:
+            return self._rms(x)
+        return lp_normalize(x, self.p) * (self.d_k ** (1.0 / self.p))
+
     def forward(self, x):
         B, T, C = x.shape
         q, k, v = self.qkv(x).split(self.d_model, dim=2)
@@ -147,8 +155,8 @@ class RMSNormQKAttention(LpCausalSelfAttention):
         k = k.view(B, T, self.n_head, self.d_k).transpose(1, 2)
         v = v.view(B, T, self.n_head, self.d_k).transpose(1, 2)
 
-        q = self._rms(q) * self.g_q
-        k = self._rms(k) * self.g_k
+        q = self._norm(q) * self.g_q
+        k = self._norm(k) * self.g_k
         q = q * self.alpha().view(1, self.n_head, 1, 1)
 
         y = F.scaled_dot_product_attention(
@@ -218,7 +226,7 @@ def build_attention(kind, d_model, n_head, p=2.0, dropout=0.0):
     if kind == "std":
         return LpCausalSelfAttention(d_model, n_head, p=p, mode="std", dropout=dropout)
     if kind == "rmsnorm_qk":
-        return RMSNormQKAttention(d_model, n_head, dropout=dropout)
+        return RMSNormQKAttention(d_model, n_head, p=p, dropout=dropout)
     if kind == "ika":
         return ImplicitKernelAttention(d_model, n_head, p=p, dropout=dropout)
     raise ValueError(f"unknown attention kind: {kind}")

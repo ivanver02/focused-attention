@@ -184,9 +184,10 @@ class GPT(nn.Module):
         averaged over heads and layers, from one eager forward pass
 
         This is the token-level counterpart of the char probe in train_char.py
-        and covers only the fused families (qk, std); the baselines return NaN.
-        It recomputes the logits off the Flash path, as a diagnostic, not as a
-        training signal, so it never affects optimization.
+        and covers the fused families (qk, std) plus the Lp-generalized
+        RMSNorm-QK; ika returns NaN. It recomputes the logits off the Flash
+        path, as a diagnostic, not as a training signal, so it never affects
+        optimization.
         """
         T = idx.size(1)
         pos = torch.arange(T, device=idx.device)
@@ -196,7 +197,7 @@ class GPT(nn.Module):
 
         for blk in self.transformer.h:
             a = blk.attn
-            if getattr(a, "family", None) not in ("qk", "std"):
+            if getattr(a, "family", None) not in ("qk", "std", "rmsnorm_qk"):
                 x = blk(x)
                 continue
 
@@ -209,6 +210,10 @@ class GPT(nn.Module):
             if a.family == "qk":
                 q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
                 k = lp_normalize(k, a.p)
+                logits = q @ k.transpose(-1, -2)
+            elif a.family == "rmsnorm_qk":
+                q = a._norm(q) * a.g_q * a.alpha().view(1, a.n_head, 1, 1)
+                k = a._norm(k) * a.g_k
                 logits = q @ k.transpose(-1, -2)
             else:
                 logits = (q @ k.transpose(-1, -2)) * a._std_scale
