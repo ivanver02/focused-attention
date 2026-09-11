@@ -10,7 +10,9 @@ use seeds while char_level keeps the full cross-validation. The final model runs
 the HellaSwag and LAMBADA zero-shot evals on rank 0, and each run writes one
 JSON record in the schema stats_analysis.py already consumes. Reruns are
 cheap: a run whose record already exists is skipped on every rank, and
-records are written with an atomic rename.
+records are written with an atomic rename. Long runs are also checkpointed
+every --ckpt_secs seconds, so a job killed by the Slurm walltime resumes from
+the last save instead of restarting.
 
 Data: a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
 containing "train"/"val" (Karpathy build-nanogpt format). Pre-tokenized
@@ -69,6 +71,30 @@ def archive_record(rec_path, out_dir):
         n += 1
     os.replace(rec_path, dest)
     return dest
+
+
+CKPT_VERSION = 1
+
+
+def _ckpt_path(out_dir, tag):
+    return os.path.join(out_dir, tag + ".ckpt")
+
+
+def save_checkpoint(path, payload):
+    """Atomic torch.save so a crash never leaves a half-written checkpoint"""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    torch.save(payload, tmp)
+    os.replace(tmp, path)
+
+
+def load_checkpoint(path):
+    """weights_only=False is needed for the numpy RNG state in the payload"""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        print(f"[warn] unreadable checkpoint {path}: {exc}")
+        return None
 
 
 @dataclass
@@ -260,6 +286,15 @@ class ShardLoader:
         self.tokens = _load_shard(self.shards[self.si])
         self.pos = self.B * self.T * self.rank
 
+    def state_dict(self):
+        """Only the shard index and the offset inside it are needed to resume"""
+        return {"si": self.si, "pos": self.pos}
+
+    def load_state_dict(self, sd):
+        self.si = sd["si"]
+        self.tokens = _load_shard(self.shards[self.si])
+        self.pos = sd["pos"]
+
     def next_batch(self):
         B, T = self.B, self.T
         buf = self.tokens[self.pos: self.pos + B * T + 1]
@@ -419,6 +454,8 @@ def main():
                     help="steps between validations")
     ap.add_argument("--val_steps", type=int, default=20,
                     help="validation batches averaged per check")
+    ap.add_argument("--ckpt_secs", type=int, default=900,
+                    help="seconds between mid-run checkpoints; <=0 disables them")
     ap.add_argument("--compile", action="store_true",
                     help="torch.compile the fused families, ika stays eager")
 
@@ -493,6 +530,7 @@ def main():
 
     model = GPT(cfg).to(device)
     raw_model = model
+    state_model = model   # uncompiled module, the one serialized in checkpoints
 
     if args.compile and args.mode in ("qk", "std"):   # ika runs eager, no compile
         model = torch.compile(model)
@@ -529,10 +567,44 @@ def main():
         model.train()
         return (tot / args.val_steps).item()
 
-    t_start = time.time()
+    # Mid-run checkpoints: a job killed by the walltime resumes from the last
+    # save. The payload carries the optimizer, the RNG and the data-loader
+    # position, so the resumed trajectory matches an uninterrupted run.
+    ckpt_path = _ckpt_path(args.out, tag)
+    ckpt_cfg = dict(model=args.model, mode=args.mode, p=args.p, fold=args.fold,
+                    seed=args.seed, k=args.k, block_size=args.block_size,
+                    micro_batch=args.micro_batch,
+                    eff_batch_tokens=args.eff_batch_tokens,
+                    total_tokens=args.total_tokens)
+    start_step, elapsed_prev = 0, 0.0
     val_hist, diverged = [], False
     gn_sum, gn_n = 0.0, 0
-    for step in range(max_steps):
+    if args.ckpt_secs > 0 and os.path.exists(ckpt_path):
+        ck = load_checkpoint(ckpt_path)
+        if (ck and ck.get("ckpt_version") == CKPT_VERSION
+                and ck.get("impl_version") == ATTN_IMPL_VERSION
+                and ck.get("config") == ckpt_cfg
+                and ck.get("data_dir") == args.data):
+            state_model.load_state_dict(ck["model"])
+            opt.load_state_dict(ck["optimizer"])
+            train_loader.load_state_dict(ck["train_loader"])
+            start_step = ck["step"]
+            val_hist = ck["val_hist"]
+            gn_sum, gn_n = ck["gn_sum"], ck["gn_n"]
+            elapsed_prev = ck.get("elapsed_s", 0.0)
+            torch.set_rng_state(ck["rng_torch"])
+            np.random.set_state(ck["rng_numpy"])
+            if dev_type == "cuda" and ck.get("rng_cuda") is not None:
+                torch.cuda.set_rng_state_all(ck["rng_cuda"])
+            if master:
+                print(f"[resume] {tag} from step {start_step}/{max_steps} "
+                      f"(elapsed {elapsed_prev:.0f}s)")
+        elif master:
+            print(f"[warn] ignoring incompatible checkpoint {ckpt_path}")
+
+    t_start = time.time() - elapsed_prev
+    last_ckpt = time.time()
+    for step in range(start_step, max_steps):
         opt.zero_grad(set_to_none=True)
         loss_acc = 0.0
 
@@ -570,6 +642,27 @@ def main():
                 val_hist.append({"step": step + 1, "val_loss": vl})
                 print(f"step {step+1}/{max_steps} val {vl:.4f} "
                       f"gradnorm {norm:.2f} {tok_s:,.0f} tok/s")
+
+        if args.ckpt_secs > 0 and master and (time.time() - last_ckpt) >= args.ckpt_secs:
+            save_checkpoint(ckpt_path, dict(
+                ckpt_version=CKPT_VERSION, impl_version=ATTN_IMPL_VERSION,
+                config=ckpt_cfg, data_dir=args.data, step=step + 1,
+                model=state_model.state_dict(), optimizer=opt.state_dict(),
+                val_hist=val_hist, gn_sum=gn_sum, gn_n=gn_n,
+                train_loader=train_loader.state_dict(),
+                rng_torch=torch.get_rng_state(), rng_numpy=np.random.get_state(),
+                rng_cuda=torch.cuda.get_rng_state_all() if dev_type == "cuda" else None,
+                elapsed_s=time.time() - t_start))
+            last_ckpt = time.time()
+            print(f"[ckpt] {tag} step {step+1}/{max_steps}")
+
+    # The run is over (finished or diverged): drop the resume point so a rerun
+    # starts clean. A killed job never reaches this, so its checkpoint persists.
+    if master and os.path.exists(ckpt_path):
+        try:
+            os.remove(ckpt_path)
+        except OSError:
+            pass
 
     # Downstream evals and the run record, rank 0 only
     if master and not diverged:

@@ -16,6 +16,8 @@ runs_manifest_fine.txt
 stats_report.txt
 *.job
 bench_speed.json
+*.ckpt
+*.ckpt.tmp
 
 # Data
 data/
