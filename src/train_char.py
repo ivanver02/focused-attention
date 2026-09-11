@@ -175,11 +175,18 @@ def attention_metrics(model, data, cfg, device, gen):
         qkv = a.qkv(z).split(a.d_model, dim=2)
         q, k, _ = (t.view(B, T, a.n_head, a.d_k).transpose(1, 2) for t in qkv)
 
-        # Rebuild the logits as how each family computes them
-        if getattr(a, "mode", "qk") == "qk":
+        # Rebuild the logits as how each family computes them. The RMSNorm-QK
+        # baseline shares mode="qk" but has its own normalization and gains, so
+        # it must be matched on `family`, not on `mode`.
+        fam = getattr(a, "family", getattr(a, "mode", "qk"))
+        if fam == "qk":
             from lp_attention import lp_normalize
             q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
             k = lp_normalize(k, a.p)
+            logits = q @ k.transpose(-1, -2)
+        elif fam == "rmsnorm_qk":
+            q = a._norm(q) * a.g_q * a.alpha().view(1, a.n_head, 1, 1)
+            k = a._norm(k) * a.g_k
             logits = q @ k.transpose(-1, -2)
         else:
             logits = (q @ k.transpose(-1, -2)) * (a.d_k ** (-1.0 / a.p))

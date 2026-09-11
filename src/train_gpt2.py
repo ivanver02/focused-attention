@@ -680,7 +680,7 @@ def main():
         # Diagnostic attention metrics on one validation batch, eager and off
         # the Flash path, for the token-level counterpart of the char probes
         ent_m, gap_m = float("nan"), float("nan")
-        if args.mode in ("qk", "std"):
+        if args.mode in ("qk", "std", "rmsnorm_qk"):
             probe = ShardLoader(args.data, "val", 2, args.block_size, 0, 1, k=1)
             px, _ = probe.next_batch()
             px = px.to(device)

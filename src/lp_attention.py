@@ -49,7 +49,10 @@ class LpCausalSelfAttention(nn.Module):
         the generalized standard scaling d_k^{-1/p}
     dropout: attention and residual dropout
     learnable_alpha: whether the per-head gain is trained, qk mode only
-    alpha_init: initial value of the softplus gain, defaults to sqrt(d_k)
+    alpha_init: initial value of the softplus gain, defaults to d_k^{1/p},
+        which is sqrt(d_k) at p=2 and keeps the initial attention scale
+        comparable across p because unit-Lp rows have larger dot products as p
+        grows
     """
 
     def __init__(self, d_model, n_head, p=2.0, mode="qk", dropout=0.0,
@@ -72,7 +75,12 @@ class LpCausalSelfAttention(nn.Module):
         # Gain alpha per head, parameterized through a softplus so it stays
         # positive. The default initial value reproduces sqrt(d_k)
         if mode == "qk":
-            target = alpha_init if alpha_init is not None else math.sqrt(self.d_k)
+            # A fixed sqrt(d_k) is only calibrated for p=2: unit-Lp rows have
+            # larger dot products as p grows, so the initial logits would grow
+            # (0.99 -> 9.82 from p=2 to p=inf) and the softmax would start
+            # saturated. d_k^{1/p} is the family's own temperature and reduces
+            # to sqrt(d_k) at p=2.
+            target = alpha_init if alpha_init is not None else self.d_k ** (1.0 / self.p)
             raw0 = math.log(math.expm1(target))
             self.alpha_raw = nn.Parameter(torch.full((n_head,), raw0),
                                           requires_grad=learnable_alpha)
@@ -120,14 +128,18 @@ class RMSNormQKAttention(LpCausalSelfAttention):
 
     RMSNorm is the p=2 case of Lp normalization up to the d_k^{1/p} scale that
     keeps each row at the norm RMSNorm gives it (unit root-mean-square, so an
-    L2 norm of sqrt(d_k)). The per-head gain therefore starts at d_k^{-1/2} so
-    the initial logits match the Lp family, and the learned per-dimension gains
-    absorb any deviation. p=2 stays bit-identical to plain RMSNorm; p != 2 uses
-    the Lp norm with the same gains. It dispatches to Flash, like the qk mode.
+    L2 norm of sqrt(d_k)). The per-head gain therefore starts at d_k^{-1/p}
+    (= d_k^{-1/2} at p=2) so the initial logits match the qk family across p,
+    and the learned per-dimension gains absorb any deviation. p=2 stays
+    bit-identical to plain RMSNorm; p != 2 uses the Lp norm with the same
+    gains. It dispatches to Flash, like the qk mode.
     """
 
     def __init__(self, d_model, n_head, p=2.0, dropout=0.0, **kw):
-        alpha_init = (d_model // n_head) ** -0.5
+        # d_k^{-1/p} keeps the initial attention scale constant across p; the
+        # old fixed d_k^{-1/2} made the initial logits shrink with p (1.01 ->
+        # 0.16 from p=2 to p=inf) and left large-p attention under-focused.
+        alpha_init = (d_model // n_head) ** (-1.0 / p)
         super().__init__(d_model, n_head, p=p, mode="qk",
                          dropout=dropout, alpha_init=alpha_init)
         self.family = "rmsnorm_qk"

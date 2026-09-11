@@ -21,6 +21,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgba
 
 
 def load(run_dir):
@@ -63,7 +64,7 @@ def agg_best(recs):
     for r in recs:
         if r["diverged"] or r.get("lr_override", False):
             continue
-        if r["mode"] not in ("qk", "std"):
+        if r["mode"] not in ("qk", "std", "rmsnorm_qk"):
             continue
         d[(r["arch"], r["mode"], r["p"])].append(r["best_val_loss"])
     return d
@@ -82,9 +83,14 @@ def _style_axis(ax, xrot=0):
 
 
 def _band(ax, xs, mean, err, color):
-    """Mean +/- one standard error as a light band instead of error bars"""
-    ax.fill_between(xs, mean - err, mean + err, color=color, alpha=0.16,
-                    linewidth=0, zorder=1)
+    """Mean +/- one standard error as a light band instead of error bars.
+
+    The fill carries a slightly darker edge so a band that is only a couple of
+    pixels tall (the GPT-2 standard-scaling SEM is ~0.002) still reads as a
+    shaded region rather than vanishing behind the mean line.
+    """
+    ax.fill_between(xs, mean - err, mean + err, facecolor=to_rgba(color, 0.22),
+                    edgecolor=to_rgba(color, 0.55), linewidth=0.8, zorder=1)
 
 
 def _note(ax, x, y, text, dx, dy, color):
@@ -106,7 +112,8 @@ def fig_bestval(recs, out_dir):
         
         for mode, marker, ls, col, label in [
                 ("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
-                ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)")]:
+                ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)"),
+                ("rmsnorm_qk", "^", "-.", "#7f7f7f", "RMSNorm-QK (baseline)")]:
             ks = sorted({k[2] for k in d if k[0] == arch and k[1] == mode})
             if not ks:
                 continue
@@ -129,13 +136,6 @@ def fig_bestval(recs, out_dir):
                 _note(ax, xpos(p, all_ks), np.mean(d[(arch, mode, p)]),
                       f"{np.mean(d[(arch, mode, p)]):.4f}", 0, dy, col)
                 
-        rms = [r for r in recs if r["arch"] == arch and r["mode"] == "rmsnorm_qk"
-               and not r["diverged"] and not r.get("lr_override", False)]
-        if rms:
-            rms_mean = np.mean([r["best_val_loss"] for r in rms])
-            ax.axhline(rms_mean, color="#7f7f7f", ls=":", linewidth=1.2,
-                       label=f"RMSNorm-QK ({rms_mean:.4f})")
-            
         ika = [r for r in recs if r["arch"] == arch and r["mode"] == "ika"
                and not r["diverged"] and not r.get("lr_override", False)]
         if ika:
@@ -238,8 +238,9 @@ def fig_curves(recs, out_dir):
         plotted = 0
         for p in all_ps:
             hists = byp[p]
-            iters = [h["iter"] for h in hists[0]]
-            if not iters or not all([h["iter"] for h in hh] == iters for hh in hists):
+            key = "iter" if "iter" in hists[0][0] else "step"
+            iters = [h[key] for h in hists[0]]
+            if not iters or not all([h[key] for h in hh] == iters for hh in hists):
                 continue
             mean = np.mean([[h["val_loss"] for h in hh] for hh in hists], axis=0)
             ax.plot(iters, mean, label=plabel(p), alpha=0.85)
@@ -260,8 +261,9 @@ def fig_curves(recs, out_dir):
             fig, ax = plt.subplots(figsize=(5.5, 3.4))
             for p in selected_ps:
                 hists = byp[p]
-                iters = [h["iter"] for h in hists[0]]
-                if not iters or not all([h["iter"] for h in hh] == iters for hh in hists):
+                key = "iter" if "iter" in hists[0][0] else "step"
+                iters = [h[key] for h in hists[0]]
+                if not iters or not all([h[key] for h in hh] == iters for hh in hists):
                     continue
                 mean = np.mean([[h["val_loss"] for h in hh] for hh in hists], axis=0)
                 lw = 2.0 if p == 2.25 else 1.2
@@ -317,6 +319,63 @@ def fig_metrics(recs, out_dir):
         fig.suptitle(f"Internal attention metrics ({arch})", y=1.02)
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_metrics_{arch}")
+        plt.close(fig)
+
+
+def fig_dose(recs, out_dir):
+    """Two-panel dose-response: validation loss and attention entropy vs p"""
+    d = agg_best(recs)
+    ent = defaultdict(list)
+    for r in recs:
+        if r["diverged"] or r.get("lr_override", False):
+            continue
+        if r["mode"] not in ("qk", "std"):
+            continue
+        v = r.get("attn_entropy", float("nan"))
+        if math.isfinite(v):
+            ent[(r["arch"], r["mode"], r["p"])].append(v)
+
+    for arch in sorted({k[0] for k in d}):
+        all_ks = sorted({k[2] for k in d if k[0] == arch})
+        if len(all_ks) < 3:
+            continue
+
+        plt.rcParams.update({"font.size": 11})
+        fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.6))
+        series = [("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
+                  ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)"),
+                  ("rmsnorm_qk", "^", "-.", "#7f7f7f", "RMSNorm-QK (baseline)")]
+
+        for ax, (src, ylabel) in zip(axes, ((d, "Best validation loss"),
+                                            (ent, "Attention entropy (nats)"))):
+            for mode, marker, ls, col, label in series:
+                ks = sorted({k[2] for k in src if k[0] == arch and k[1] == mode})
+                if not ks:
+                    continue
+                xs = np.array([xpos(p, all_ks) for p in ks], dtype=float)
+                m = np.array([np.mean(src[(arch, mode, p)]) for p in ks])
+                se = np.array([np.std(src[(arch, mode, p)], ddof=1) /
+                               math.sqrt(len(src[(arch, mode, p)]))
+                               if len(src[(arch, mode, p)]) > 1 else 0.0 for p in ks])
+                _band(ax, xs, m, se, col)
+                ax.plot(xs, m, marker=marker, linestyle=ls, color=col,
+                        linewidth=1.7, markersize=5.5, markeredgecolor="white",
+                        markeredgewidth=0.8, label=label, zorder=3)
+            ax.set_xticks(range(len(all_ks)))
+            ax.set_xticklabels([plabel(p) for p in all_ks],
+                               rotation=30 if len(all_ks) > 8 else 0)
+            _style_axis(ax)
+            ax.set_xlabel("Norm exponent $p$")
+            ax.set_ylabel(ylabel)
+
+        axes[0].legend(fontsize=9, loc="upper center",
+                       bbox_to_anchor=(0.5, -0.24), ncol=3, frameon=False,
+                       title=r"Shaded: $\pm$1 SEM across runs", title_fontsize=8.5)
+        axes[0].set_title("Validation loss", fontsize=11)
+        axes[1].set_title("Attention entropy", fontsize=11)
+        fig.suptitle(f"Dose-response of the norm exponent ({arch})", y=1.02)
+        fig.tight_layout()
+        save_both(fig, out_dir, f"fig_dose_{arch}")
         plt.close(fig)
 
 
@@ -428,7 +487,7 @@ if __name__ == "__main__":
         raise SystemExit(f"no JSON records found in {args.run_dir}")
 
     for builder in (fig_bestval, fig_fine_zoom, fig_curves, fig_metrics,
-                    fig_lr_stability, fig_scale_trend):
+                    fig_dose, fig_lr_stability, fig_scale_trend):
         try:
             builder(recs, args.out_dir)
         except Exception as e:

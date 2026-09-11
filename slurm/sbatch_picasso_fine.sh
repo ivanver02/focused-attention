@@ -17,7 +17,8 @@ WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
 mkdir -p logs runs
 
-LINE=$(sed -n "${SLURM_ARRAY_TASK_ID}p" runs_manifest_fine.txt)
+MANIFEST="${MANIFEST:-runs_manifest_fine.txt}"
+LINE=$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$MANIFEST")
 echo "TASK ${SLURM_ARRAY_TASK_ID}: $LINE"
 
 time python src/train_char.py $LINE \
