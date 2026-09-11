@@ -67,6 +67,7 @@ if [ "${AUTO_REQUEUE:-1}" = "1" ] && [ "$code" -eq 3 ]; then
     printf -v TL '%02d:%02d:%02d' $((secs / 3600)) $(((secs % 3600) / 60)) $((secs % 60))
     echo "[auto] run not finished; resubmitting with --time=$TL"
     sbatch --export=ALL --time="$TL" \
+        --qos="${QOS:-${SLURM_JOB_QOS:-short}}" \
         --gres=gpu:$NGPU --cpus-per-task=$CPUS --mem=$MEM \
         "$WORK/slurm/sbatch_picasso_gpt2.sh"
 fi

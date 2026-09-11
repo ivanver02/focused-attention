@@ -171,6 +171,56 @@ def lr_stability(recs):
         print(f"{mode:>6} {p:>5} {lr:>9.1e} {len(rs):>3} {nd:>9} {bl:>10}")
 
 
+def downstream_table(recs):
+    """Zero-shot HellaSwag / LAMBADA accuracy per config and paired gain vs p=2."""
+    means = defaultdict(lambda: defaultdict(list))
+    units = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+    for r in recs:
+        if r["diverged"] or r.get("lr_override", False):
+            continue
+        for key in ("hellaswag_acc", "lambada_acc"):
+            v = r.get(key)
+            if v is None or not isinstance(v, (int, float)) or not math.isfinite(v):
+                continue
+            means[(r["arch"], r["mode"], r["p"])][key].append(v)
+            units[(r["arch"], r["mode"], key)][r["p"]][(r["fold"], r["seed"])] = v
+
+    if not means:
+        return
+
+    def pl(p):
+        return "inf" if math.isinf(p) else f"{p:g}"
+
+    print("\n=== downstream zero-shot accuracy (mean over runs) ===")
+    print(f"{'arch':>10} {'mode':>10} {'p':>6} {'n':>3} {'HellaSwag':>10} {'LAMBADA':>9}")
+    for k in sorted(means, key=lambda k: (k[0], k[1], 1e9 if math.isinf(k[2]) else k[2])):
+        hs = means[k].get("hellaswag_acc", [])
+        lb = means[k].get("lambada_acc", [])
+        hsm = f"{np.mean(hs):.4f}" if hs else "-"
+        lbm = f"{np.mean(lb):.4f}" if lb else "-"
+        print(f"{k[0]:>10} {k[1]:>10} {pl(k[2]):>6} {len(hs) or len(lb):>3} {hsm:>10} {lbm:>9}")
+
+    print("\n=== downstream: improvement vs p=2 (paired by fold, seed) ===")
+    print(f"{'arch':>10} {'mode':>10} {'p':>6} {'n':>3} {'dHellaSwag':>11} {'dLAMBADA':>10}")
+    for arch in sorted({k[0] for k in means}):
+        for mode in sorted({k[1] for k in means if k[0] == arch}):
+            ps = sorted({k[2] for k in means if k[0] == arch and k[1] == mode and k[2] != 2.0},
+                        key=lambda p: 1e9 if math.isinf(p) else p)
+            for p in ps:
+                cells, n = [], 0
+                for key in ("hellaswag_acc", "lambada_acc"):
+                    byp = units[(arch, mode, key)]
+                    if 2.0 in byp and p in byp:
+                        common = sorted(set(byp[2.0]) & set(byp[p]))
+                        if common:
+                            d = np.mean([byp[p][c] - byp[2.0][c] for c in common])
+                            cells.append(f"{d:+.4f}")
+                            n = max(n, len(common))
+                            continue
+                    cells.append("-")
+                print(f"{arch:>10} {mode:>10} {pl(p):>6} {n:>3} {cells[0]:>11} {cells[1]:>10}")
+
+
 if __name__ == "__main__":
     run_dir = sys.argv[1] if len(sys.argv) > 1 else "runs"
     recs = load(run_dir)
@@ -181,3 +231,4 @@ if __name__ == "__main__":
     summary_table(recs)
     analyze(recs)
     lr_stability(recs)
+    downstream_table(recs)
