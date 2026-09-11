@@ -61,7 +61,7 @@ def analyze(recs):
     # with every p tested against the shared p=2 runs
     archs = sorted({r["arch"] for r in recs})
     for arch in archs:
-        for mode in ["std", "qk"]:
+        for mode in ["std", "qk", "rmsnorm_qk"]:
             ps = sorted({r["p"] for r in recs
                          if r["arch"] == arch and r["mode"] == mode and r["p"] != 2.0})
             rows, pvals = [], []

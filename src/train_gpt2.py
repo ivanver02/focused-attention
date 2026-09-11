@@ -35,7 +35,7 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
 
-from lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION
+from lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
 
 
 def record_staleness(rec_path):
@@ -56,6 +56,10 @@ def record_staleness(rec_path):
     version = rec.get("impl_version", ATTN_IMPL_VERSION)
     if version != ATTN_IMPL_VERSION:
         return f"impl_version={version}, expected {ATTN_IMPL_VERSION}"
+    if rec.get("mode") in ("qk", "rmsnorm_qk") and rec.get("p") != 2:
+        iv = rec.get("init_version", ATTN_INIT_VERSION)
+        if iv != ATTN_INIT_VERSION:
+            return f"init_version={iv}, expected {ATTN_INIT_VERSION}"
     return None
 
 
@@ -189,6 +193,8 @@ class GPT(nn.Module):
         path, as a diagnostic, not as a training signal, so it never affects
         optimization.
         """
+        was_training = self.training
+        self.eval()
         T = idx.size(1)
         pos = torch.arange(T, device=idx.device)
         x = self.transformer.wte(idx) + self.transformer.wpe(pos)[None]
@@ -231,6 +237,7 @@ class GPT(nn.Module):
 
             x = blk(x)
 
+        self.train(was_training)
         return (float(np.mean(ents)) if ents else float("nan"),
                 float(np.mean(gaps)) if gaps else float("nan"))
 
@@ -343,12 +350,21 @@ def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
                 ctx_ids = enc.encode(ctx)
                 end_ids = enc.encode(" " + ending)
                 ids = ctx_ids + end_ids
+
+                block = model.cfg.block_size
+                if len(ids) > block:
+                    crop = len(ids) - block
+                    ids = ids[crop:]
+                    start = max(0, len(ctx_ids) - crop)
+                else:
+                    start = len(ctx_ids)
+
                 x = torch.tensor(ids[:-1], dtype=torch.long, device=device)[None]
                 y = torch.tensor(ids[1:], dtype=torch.long, device=device)[None].clone()
 
                 # Score only the ending tokens, with -1 marking positions to ignore
                 mask = torch.zeros_like(y)
-                mask[0, len(ctx_ids) - 1:] = 1
+                mask[0, max(0, start - 1):] = 1
                 y[mask == 0] = -1
                 with torch.autocast("cuda", dtype=torch.bfloat16,
                                     enabled=device.startswith("cuda")):
@@ -390,12 +406,13 @@ def eval_lambada(model, jsonl_path, device, enc, limit=None):
             ex = json.loads(line)
 
             # With a "text" field the target is the last token of the sentence
+            block = model.cfg.block_size
             if "text" in ex:
-                ids = enc.encode(ex["text"])
+                ids = enc.encode(ex["text"])[-block:]
                 x, tgt = ids[:-1], ids[-1]
             else:
                 ids = enc.encode(ex["context"])
-                x = ids
+                x = ids[-block:]
                 tgt = enc.encode(" " + ex["target"])[0]
 
             if len(x) < 2:
@@ -535,7 +552,7 @@ def main():
 
     model = GPT(cfg).to(device)
     raw_model = model
-    state_model = model   # uncompiled module, the one serialized in checkpoints
+    state_model = model
 
     if args.compile and args.mode in ("qk", "std"):   # ika runs eager, no compile
         model = torch.compile(model)
@@ -572,19 +589,21 @@ def main():
         model.train()
         return (tot / args.val_steps).item()
 
-    # Mid-run checkpoints: a job killed by the walltime resumes from the last
-    # save. The payload carries the optimizer, the RNG and the data-loader
-    # position, so the resumed trajectory matches an uninterrupted run.
     ckpt_path = _ckpt_path(args.out, tag)
+    use_ckpt = args.ckpt_secs > 0 and world == 1
+    if args.ckpt_secs > 0 and world > 1 and master:
+        print("[warn] mid-run checkpoints disabled for world>1 (per-rank state not saved)")
     ckpt_cfg = dict(model=args.model, mode=args.mode, p=args.p, fold=args.fold,
                     seed=args.seed, k=args.k, block_size=args.block_size,
                     micro_batch=args.micro_batch,
                     eff_batch_tokens=args.eff_batch_tokens,
-                    total_tokens=args.total_tokens)
+                    total_tokens=args.total_tokens,
+                    max_lr=args.max_lr, min_lr=args.min_lr, warmup=args.warmup,
+                    val_every=args.val_every, val_steps=args.val_steps)
     start_step, elapsed_prev = 0, 0.0
     val_hist, diverged = [], False
     gn_sum, gn_n = 0.0, 0
-    if args.ckpt_secs > 0 and os.path.exists(ckpt_path):
+    if use_ckpt and os.path.exists(ckpt_path):
         ck = load_checkpoint(ckpt_path)
         if (ck and ck.get("ckpt_version") == CKPT_VERSION
                 and ck.get("impl_version") == ATTN_IMPL_VERSION
@@ -593,6 +612,7 @@ def main():
             state_model.load_state_dict(ck["model"])
             opt.load_state_dict(ck["optimizer"])
             train_loader.load_state_dict(ck["train_loader"])
+            val_loader.load_state_dict(ck["val_loader"])
             start_step = ck["step"]
             val_hist = ck["val_hist"]
             gn_sum, gn_n = ck["gn_sum"], ck["gn_n"]
@@ -648,39 +668,40 @@ def main():
                 print(f"step {step+1}/{max_steps} val {vl:.4f} "
                       f"gradnorm {norm:.2f} {tok_s:,.0f} tok/s")
 
-        if args.ckpt_secs > 0 and master and (time.time() - last_ckpt) >= args.ckpt_secs:
+        if use_ckpt and master and (time.time() - last_ckpt) >= args.ckpt_secs:
             save_checkpoint(ckpt_path, dict(
                 ckpt_version=CKPT_VERSION, impl_version=ATTN_IMPL_VERSION,
                 config=ckpt_cfg, data_dir=args.data, step=step + 1,
                 model=state_model.state_dict(), optimizer=opt.state_dict(),
                 val_hist=val_hist, gn_sum=gn_sum, gn_n=gn_n,
                 train_loader=train_loader.state_dict(),
+                val_loader=val_loader.state_dict(),
                 rng_torch=torch.get_rng_state(), rng_numpy=np.random.get_state(),
                 rng_cuda=torch.cuda.get_rng_state_all() if dev_type == "cuda" else None,
                 elapsed_s=time.time() - t_start))
             last_ckpt = time.time()
             print(f"[ckpt] {tag} step {step+1}/{max_steps}")
 
-    # The run is over (finished or diverged): drop the resume point so a rerun
-    # starts clean. A killed job never reaches this, so its checkpoint persists.
-    if master and os.path.exists(ckpt_path):
+    if use_ckpt and master and os.path.exists(ckpt_path):
         try:
             os.remove(ckpt_path)
         except OSError:
             pass
 
     # Downstream evals and the run record, rank 0 only
-    if master and not diverged:
-        hs = eval_hellaswag(raw_model, args.hellaswag, device, enc,
-                            limit=args.hellaswag_limit or None)
-        lb = eval_lambada(raw_model, args.lambada, device, enc,
-                          limit=args.lambada_limit or None)
+    if master:
+        hs = lb = None
+        if not diverged:
+            hs = eval_hellaswag(raw_model, args.hellaswag, device, enc,
+                                limit=args.hellaswag_limit or None)
+            lb = eval_lambada(raw_model, args.lambada, device, enc,
+                              limit=args.lambada_limit or None)
         best = min((h["val_loss"] for h in val_hist), default=float("nan"))
 
         # Diagnostic attention metrics on one validation batch, eager and off
         # the Flash path, for the token-level counterpart of the char probes
         ent_m, gap_m = float("nan"), float("nan")
-        if args.mode in ("qk", "std", "rmsnorm_qk"):
+        if not diverged and args.mode in ("qk", "std", "rmsnorm_qk"):
             probe = ShardLoader(args.data, "val", 2, args.block_size, 0, 1, k=1)
             px, _ = probe.next_batch()
             px = px.to(device)
@@ -690,7 +711,8 @@ def main():
         rec = dict(script="train_gpt2", model=args.model, mode=args.mode, p=args.p,
                    fold=args.fold, seed=args.seed, world=world,
                    total_tokens=args.total_tokens, max_steps=max_steps,
-                   impl_version=ATTN_IMPL_VERSION, best_val_loss=best,
+                   impl_version=ATTN_IMPL_VERSION, init_version=ATTN_INIT_VERSION,
+                   best_val_loss=best,
                    attn_entropy=ent_m, attn_logit_gap=gap_m,
                    grad_norm_mean=gn_sum / gn_n if gn_n else float("nan"),
                    hellaswag_acc=hs, lambada_acc=lb,

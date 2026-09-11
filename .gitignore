@@ -5,11 +5,14 @@ __pycache__/
 .ipynb_checkpoints/
 
 # Generated experiment artifacts
+old_results/
 runs/
 runs_gpt2/
 runs_test/
 runs_invalid/
 runs_gpt2_invalid/
+runs_gpt2_invalid_old/
+runs_gpt2_old/
 logs/
 runs_manifest.txt
 runs_manifest_fine.txt

@@ -25,6 +25,7 @@ import torch.nn.functional as F
 # whose version is older before retraining it, so a code fix cannot be masked
 # by the run cache.
 ATTN_IMPL_VERSION = 1
+ATTN_INIT_VERSION = 1
 
 
 def lp_normalize(x: torch.Tensor, p: float, dim: int = -1, eps: float = 1e-12) -> torch.Tensor:
@@ -49,10 +50,7 @@ class LpCausalSelfAttention(nn.Module):
         the generalized standard scaling d_k^{-1/p}
     dropout: attention and residual dropout
     learnable_alpha: whether the per-head gain is trained, qk mode only
-    alpha_init: initial value of the softplus gain, defaults to d_k^{1/p},
-        which is sqrt(d_k) at p=2 and keeps the initial attention scale
-        comparable across p because unit-Lp rows have larger dot products as p
-        grows
+    alpha_init: initial value of the softplus gain
     """
 
     def __init__(self, d_model, n_head, p=2.0, mode="qk", dropout=0.0,
@@ -66,20 +64,14 @@ class LpCausalSelfAttention(nn.Module):
         self.p = float(p)
         self.mode = mode
         self.family = mode
+        self.init_version = ATTN_INIT_VERSION
         self.dropout = dropout
 
         self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
         self.proj = nn.Linear(d_model, d_model, bias=False)
         self.resid_drop = nn.Dropout(dropout)
 
-        # Gain alpha per head, parameterized through a softplus so it stays
-        # positive. The default initial value reproduces sqrt(d_k)
         if mode == "qk":
-            # A fixed sqrt(d_k) is only calibrated for p=2: unit-Lp rows have
-            # larger dot products as p grows, so the initial logits would grow
-            # (0.99 -> 9.82 from p=2 to p=inf) and the softmax would start
-            # saturated. d_k^{1/p} is the family's own temperature and reduces
-            # to sqrt(d_k) at p=2.
             target = alpha_init if alpha_init is not None else self.d_k ** (1.0 / self.p)
             raw0 = math.log(math.expm1(target))
             self.alpha_raw = nn.Parameter(torch.full((n_head,), raw0),
@@ -124,21 +116,10 @@ class LpCausalSelfAttention(nn.Module):
 
 class RMSNormQKAttention(LpCausalSelfAttention):
     """
-    QK normalization with RMSNorm, generalized to Lp through the p exponent
-
-    RMSNorm is the p=2 case of Lp normalization up to the d_k^{1/p} scale that
-    keeps each row at the norm RMSNorm gives it (unit root-mean-square, so an
-    L2 norm of sqrt(d_k)). The per-head gain therefore starts at d_k^{-1/p}
-    (= d_k^{-1/2} at p=2) so the initial logits match the qk family across p,
-    and the learned per-dimension gains absorb any deviation. p=2 stays
-    bit-identical to plain RMSNorm; p != 2 uses the Lp norm with the same
-    gains. It dispatches to Flash, like the qk mode.
+    QK normalization with RMSNorm (p=2 is plain RMSNorm, else the Lp norm)
     """
 
     def __init__(self, d_model, n_head, p=2.0, dropout=0.0, **kw):
-        # d_k^{-1/p} keeps the initial attention scale constant across p; the
-        # old fixed d_k^{-1/2} made the initial logits shrink with p (1.01 ->
-        # 0.16 from p=2 to p=inf) and left large-p attention under-focused.
         alpha_init = (d_model // n_head) ** (-1.0 / p)
         super().__init__(d_model, n_head, p=p, mode="qk",
                          dropout=dropout, alpha_init=alpha_init)
@@ -152,10 +133,6 @@ class RMSNormQKAttention(LpCausalSelfAttention):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-8)
 
     def _norm(self, x):
-        """
-        p=2 is bit-identical to plain RMSNorm so the existing p=2 records stay
-        valid; every other p uses the Lp norm with the same d_k^{1/p} scale
-        """
         if self.p == 2.0:
             return self._rms(x)
         return lp_normalize(x, self.p) * (self.d_k ** (1.0 / self.p))

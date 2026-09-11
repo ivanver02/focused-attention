@@ -22,7 +22,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from lp_attention import build_attention, ATTN_IMPL_VERSION
+from lp_attention import build_attention, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
+
+
+TRAIN_IMPL_VERSION = 1
 
 
 def record_staleness(rec_path):
@@ -43,6 +46,12 @@ def record_staleness(rec_path):
     version = rec.get("impl_version", ATTN_IMPL_VERSION)
     if version != ATTN_IMPL_VERSION:
         return f"impl_version={version}, expected {ATTN_IMPL_VERSION}"
+    if rec.get("mode") in ("qk", "rmsnorm_qk") and rec.get("p") != 2:
+        iv = rec.get("init_version", ATTN_INIT_VERSION)
+        if iv != ATTN_INIT_VERSION:
+            return f"init_version={iv}, expected {ATTN_INIT_VERSION}"
+    if rec.get("train_impl_version") != TRAIN_IMPL_VERSION:
+        return f"train_impl_version={rec.get('train_impl_version')}, expected {TRAIN_IMPL_VERSION}"
     return None
 
 
@@ -165,6 +174,8 @@ def attention_metrics(model, data, cfg, device, gen):
 
     Recomputes one batch eagerly, off the Flash path as a diagnostic metric, not as a training signal.
     """
+    was_training = model.training
+    model.eval()
     x, _ = get_batch(data, cfg["block_size"], 8, device, gen)
     ents, gaps = [], []
     h = model.drop(model.tok(x) + model.pos(torch.arange(x.size(1), device=device))[None])
@@ -175,9 +186,7 @@ def attention_metrics(model, data, cfg, device, gen):
         qkv = a.qkv(z).split(a.d_model, dim=2)
         q, k, _ = (t.view(B, T, a.n_head, a.d_k).transpose(1, 2) for t in qkv)
 
-        # Rebuild the logits as how each family computes them. The RMSNorm-QK
-        # baseline shares mode="qk" but has its own normalization and gains, so
-        # it must be matched on `family`, not on `mode`.
+        # Rebuild the logits as how each family computes them
         fam = getattr(a, "family", getattr(a, "mode", "qk"))
         if fam == "qk":
             from lp_attention import lp_normalize
@@ -204,6 +213,7 @@ def attention_metrics(model, data, cfg, device, gen):
         if gap.numel():
             gaps.append(gap.mean().item())
         h = blk(h)
+    model.train(was_training)
     return float(np.mean(ents)), float(np.mean(gaps))
 
 
@@ -295,8 +305,15 @@ def main():
 
     model = GPT(vocab, cfg["block_size"], cfg["n_layer"], cfg["n_head"],
                 cfg["d_model"], args.mode, p, cfg["dropout"]).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"],
-                            betas=(0.9, 0.95), weight_decay=0.1)
+    decay, nodecay = [], []
+    for prm in model.parameters():
+        if not prm.requires_grad:
+            continue
+        (decay if prm.dim() >= 2 else nodecay).append(prm)
+    opt = torch.optim.AdamW(
+        [dict(params=decay, weight_decay=0.1),
+         dict(params=nodecay, weight_decay=0.0)],
+        lr=cfg["lr"], betas=(0.9, 0.95), fused=(device == "cuda"))
 
     # The loss is checked before stepping, so a diverged run is flagged
     # instead of spreading NaNs throughout the record
@@ -336,7 +353,7 @@ def main():
     best = min((h["val_loss"] for h in val_hist), default=float("nan"))
 
     # Eager attention metrics only cover the two fused families
-    compute_metrics = (not diverged) and args.mode in ("qk", "std")
+    compute_metrics = (not diverged) and args.mode in ("qk", "std", "rmsnorm_qk")
     ent, gap = attention_metrics(model, val, cfg, device, gen) if compute_metrics \
         else (float("nan"), float("nan"))
 
@@ -348,7 +365,8 @@ def main():
     # sweep from the main grid at analysis time
     rec = dict(arch=args.arch, mode=args.mode, p=args.p, fold=args.fold,
                seed=args.seed, lr=cfg["lr"], lr_override=args.lr is not None,
-               impl_version=ATTN_IMPL_VERSION, best_val_loss=best,
+               impl_version=ATTN_IMPL_VERSION, init_version=ATTN_INIT_VERSION,
+               train_impl_version=TRAIN_IMPL_VERSION, best_val_loss=best,
                final_train_loss=float(loss.item()) if not diverged else float("nan"),
                attn_entropy=ent, attn_logit_gap=gap, grad_norm_mean=gn_mean,
                diverged=diverged, wall_s=time.time() - t0,

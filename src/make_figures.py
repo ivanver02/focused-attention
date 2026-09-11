@@ -247,7 +247,7 @@ def fig_curves(recs, out_dir):
             plotted += 1
 
         if plotted:
-            ax.set_xlabel("Iteration")
+            ax.set_xlabel("Step" if arch.startswith("gpt2") else "Iteration")
             ax.set_ylabel("Validation loss")
             ax.set_title(f"Learning curves: {arch} / {mode}")
             ax.legend(fontsize=6, title="$p$", title_fontsize=7, loc="upper right")
@@ -269,7 +269,7 @@ def fig_curves(recs, out_dir):
                 lw = 2.0 if p == 2.25 else 1.2
                 ls = "-" if p == 2.25 else ("--" if p == 2.0 else ":")
                 ax.plot(iters, mean, label=plabel(p), linewidth=lw, linestyle=ls)
-            ax.set_xlabel("Iteration")
+            ax.set_xlabel("Step" if arch.startswith("gpt2") else "Iteration")
             ax.set_ylabel("Validation loss")
             ax.set_title(f"Fine-grid trajectories: {arch} / {mode}")
             ax.legend(fontsize=7, title="$p$", title_fontsize=7, loc="upper right")

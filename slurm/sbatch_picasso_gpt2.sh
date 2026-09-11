@@ -24,10 +24,10 @@ FOLD="${FOLD:-0}"
 SEED="${SEED:-0}"
 TOTAL_TOKENS="${TOTAL_TOKENS:-655360000}"   # 5000 steps of 131,072 tokens
 MICRO="${MICRO:-16}"
-LAMBADA="${LAMBADA:-}"
+LAMBADA="${LAMBADA:-$WORK/data/lambada_openai_val.jsonl}"
 
 LAMBADA_ARGS=""
-[ -n "$LAMBADA" ] && LAMBADA_ARGS="--lambada $LAMBADA" || true
+[ -f "$LAMBADA" ] && LAMBADA_ARGS="--lambada $LAMBADA" || true
 
 echo "run: model=$MODEL mode=$MODE p=$P fold=$FOLD seed=$SEED tokens=$TOTAL_TOKENS"
 
