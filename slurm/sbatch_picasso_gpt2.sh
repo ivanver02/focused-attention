@@ -24,6 +24,7 @@ FOLD="${FOLD:-0}"
 SEED="${SEED:-0}"
 TOTAL_TOKENS="${TOTAL_TOKENS:-655360000}"   # 5000 steps of 131,072 tokens
 MICRO="${MICRO:-16}"
+K="${K:-1}"
 NGPU="${NGPU:-1}"
 CPUS="${CPUS:-8}"
 MEM="${MEM:-32gb}"
@@ -41,7 +42,7 @@ fi
 echo "run: model=$MODEL mode=$MODE p=$P fold=$FOLD seed=$SEED tokens=$TOTAL_TOKENS ngpu=$NGPU"
 
 if $LAUNCH src/train_gpt2.py \
-    --model "$MODEL" --mode "$MODE" --p "$P" --fold "$FOLD" --seed "$SEED" \
+    --model "$MODEL" --mode "$MODE" --p "$P" --fold "$FOLD" --seed "$SEED" --k "$K" \
     --data "$WORK/data/edu_fineweb10B" \
     --hellaswag "$WORK/data/hellaswag_val.jsonl" $LAMBADA_ARGS \
     --eff_batch_tokens 131072 \
