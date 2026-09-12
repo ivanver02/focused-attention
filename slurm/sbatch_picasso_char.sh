@@ -15,12 +15,16 @@ export PATH="$FSCRATCH/conda_envs/lp/bin:$PATH"
 
 WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
-mkdir -p logs runs
+
+SUFFIX="${SUFFIX:-}"
+OUT="$WORK/runs${SUFFIX}"
+mkdir -p logs "$OUT"
 
 MANIFEST="${MANIFEST:-runs_manifest.txt}"
 LINE=$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$MANIFEST")
 echo "TASK ${SLURM_ARRAY_TASK_ID}: $LINE"
+echo "LP_INIT_MODE=${LP_INIT_MODE:-dk}  OUT=$OUT"
 
 time python src/train_char.py $LINE \
     --data "$WORK/data/tinyshakespeare.txt" \
-    --out  "$WORK/runs"
+    --out  "$OUT"

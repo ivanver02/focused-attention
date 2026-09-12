@@ -15,6 +15,7 @@ argument of SDPA.
 """
 
 import math
+import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -25,7 +26,9 @@ import torch.nn.functional as F
 # whose version is older before retraining it, so a code fix cannot be masked
 # by the run cache.
 ATTN_IMPL_VERSION = 1
-ATTN_INIT_VERSION = 1
+
+INIT_MODE = os.environ.get("LP_INIT_MODE", "dk")
+ATTN_INIT_VERSION = 2 if INIT_MODE == "EqualStart" else 1
 
 
 def lp_normalize(x: torch.Tensor, p: float, dim: int = -1, eps: float = 1e-12) -> torch.Tensor:
@@ -37,6 +40,23 @@ def lp_normalize(x: torch.Tensor, p: float, dim: int = -1, eps: float = 1e-12) -
         return x / m
     norm = m * x.abs().div(m).pow(p).sum(dim=dim, keepdim=True).pow(1.0 / p)
     return x / norm.clamp_min(eps)
+
+
+_LOGIT_STD_CACHE = {}
+
+
+def _logit_std(p, d_k, n=100_000, seed=1234):
+    key = (float(p), int(d_k))
+    if key not in _LOGIT_STD_CACHE:
+        g = torch.Generator().manual_seed(seed)
+        q = lp_normalize(torch.randn(n, d_k, generator=g), p)
+        k = lp_normalize(torch.randn(n, d_k, generator=g), p)
+        _LOGIT_STD_CACHE[key] = float((q * k).sum(-1).std())
+    return _LOGIT_STD_CACHE[key]
+
+
+def equal_start_alpha_init(d_k, p):
+    return math.sqrt(d_k) * _logit_std(2.0, d_k) / _logit_std(p, d_k)
 
 
 class LpCausalSelfAttention(nn.Module):
@@ -72,7 +92,12 @@ class LpCausalSelfAttention(nn.Module):
         self.resid_drop = nn.Dropout(dropout)
 
         if mode == "qk":
-            target = alpha_init if alpha_init is not None else self.d_k ** (1.0 / self.p)
+            if alpha_init is not None:
+                target = alpha_init
+            elif INIT_MODE == "EqualStart":
+                target = equal_start_alpha_init(self.d_k, self.p)
+            else:
+                target = self.d_k ** (1.0 / self.p)
             raw0 = math.log(math.expm1(target))
             self.alpha_raw = nn.Parameter(torch.full((n_head,), raw0),
                                           requires_grad=learnable_alpha)

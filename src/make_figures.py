@@ -278,6 +278,43 @@ def fig_curves(recs, out_dir):
             plt.close(fig)
 
 
+def fig_curves_paper(recs, out_dir):
+    ps = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+    for arch in sorted({r["arch"] for r in recs}):
+        for mode in ("qk", "std"):
+            plt.rcParams.update({"font.size": 10})
+            fig, ax = plt.subplots(figsize=(5.6, 4.0))
+            plotted = 0
+            for p in ps:
+                hists = [r["val_history"] for r in recs
+                         if r["arch"] == arch and r["mode"] == mode and r["p"] == p
+                         and not r["diverged"] and not r.get("lr_override", False)]
+                if not hists:
+                    continue
+                key = "iter" if "iter" in hists[0][0] else "step"
+                iters = [h[key] for h in hists[0]]
+                if not iters or not all([h[key] for h in hh] == iters for hh in hists):
+                    continue
+                mean = np.mean([[h["val_loss"] for h in hh] for hh in hists], axis=0)
+                ax.plot(iters, mean, linewidth=1.6, label=f"attn_p={p:g}")
+                plotted += 1
+            if not plotted:
+                plt.close(fig)
+                continue
+            ax.set_xlabel("Step" if arch.startswith("gpt2") else "Iteration")
+            ax.set_ylabel("Validation Loss")
+            ax.set_title("Mean Validation Loss vs Iteration (averaged over folds)",
+                         fontsize=11)
+            ax.grid(True, linewidth=0.6, alpha=0.4)
+            ax.legend(fontsize=8)
+            fig.text(0.5, -0.03,
+                     r"Figure 1: Per-$p$ validation loss curves, averaged by fold.",
+                     ha="center", va="top", fontsize=9)
+            fig.tight_layout()
+            save_both(fig, out_dir, f"fig_curves_paper_{arch}_{mode}")
+            plt.close(fig)
+
+
 def fig_metrics(recs, out_dir):
     metrics = defaultdict(lambda: defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))))
@@ -486,8 +523,8 @@ if __name__ == "__main__":
     if not recs:
         raise SystemExit(f"no JSON records found in {args.run_dir}")
 
-    for builder in (fig_bestval, fig_fine_zoom, fig_curves, fig_metrics,
-                    fig_dose, fig_lr_stability, fig_scale_trend):
+    for builder in (fig_bestval, fig_fine_zoom, fig_curves, fig_curves_paper,
+                    fig_metrics, fig_dose, fig_lr_stability, fig_scale_trend):
         try:
             builder(recs, args.out_dir)
         except Exception as e:
