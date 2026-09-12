@@ -5,6 +5,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64gb
 #SBATCH --gres=gpu:1
+#SBATCH --constraint=a100
 #SBATCH --time=02:00:00
 #SBATCH --error=logs/lp_fineweb.%j.err
 #SBATCH --output=logs/lp_fineweb.%j.out

@@ -15,7 +15,6 @@ export PATH="$FSCRATCH/conda_envs/lp/bin:$PATH"
 
 WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
-mkdir -p logs runs_gpt2 checkpoints
 
 MODEL="${MODEL:-gpt2-small}"
 MODE="${MODE:-qk}"
@@ -28,7 +27,9 @@ K="${K:-1}"
 NGPU="${NGPU:-1}"
 CPUS="${CPUS:-8}"
 MEM="${MEM:-32gb}"
+SUFFIX="${SUFFIX:-}"
 LAMBADA="${LAMBADA:-$WORK/data/lambada_openai_val.jsonl}"
+mkdir -p logs "$WORK/runs_gpt2${SUFFIX}" "$WORK/checkpoints${SUFFIX}"
 
 LAMBADA_ARGS=""
 [ -f "$LAMBADA" ] && LAMBADA_ARGS="--lambada $LAMBADA" || true
@@ -49,7 +50,7 @@ if $LAUNCH src/train_gpt2.py \
     --total_tokens "$TOTAL_TOKENS" --micro_batch "$MICRO" \
     --val_every "${VAL_EVERY:-200}" --val_steps "${VAL_STEPS:-20}" \
     --compile \
-    --out "$WORK/runs_gpt2" --ckpt_dir "$WORK/checkpoints"
+    --out "$WORK/runs_gpt2${SUFFIX}" --ckpt_dir "$WORK/checkpoints${SUFFIX}"
 then
     code=0
 else
