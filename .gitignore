@@ -20,6 +20,8 @@ runs_EqualStart/
 checkpoints*/
 logs/
 logs_EqualStart/
+logs_divergence/
+figures_divergence/
 runs_manifest.txt
 runs_manifest_rmsnorm.txt
 runs_manifest_fine.txt
