@@ -45,6 +45,8 @@ def main():
     ap.add_argument("log_dir")
     ap.add_argument("out_dir")
     ap.add_argument("--mode", default="std")
+    ap.add_argument("--tag", default="",
+                    help="suffix for the output name, keeps earlier figures intact")
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -87,10 +89,11 @@ def main():
     axes[0].legend(handles=handles, fontsize=9)
     fig.suptitle("Divergence at high $p$ (raw logs, truncated runs included)", y=1.02)
     fig.tight_layout()
+    stem = f"fig_divergence_{args.mode}{args.tag}"
     for ext in (".pdf", ".png"):
-        fig.savefig(os.path.join(args.out_dir, f"fig_divergence_{args.mode}{ext}"),
+        fig.savefig(os.path.join(args.out_dir, stem + ext),
                     dpi=200, bbox_inches="tight")
-    print(f"wrote fig_divergence_{args.mode}.pdf/png "
+    print(f"wrote {stem}.pdf/png "
           f"({len(merged)} runs, ps={[plabel(p) for p in ps]})")
 
 

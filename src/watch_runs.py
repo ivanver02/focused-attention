@@ -107,7 +107,7 @@ def chain(rec, by_meta):
                  and (f["ckpt_step"] == want or f["last_step"] == want)]
         if not cands:
             break
-        cands.sort(key=lambda f: (f["ckpt_step"] == want, f["last_step"]))
+        cands.sort(key=lambda f: (f["ckpt_step"] == want, f["mtime"], f["last_step"]))
         cur = cands[-1]
         linked.append(cur)
         seen.add(cur["path"])
@@ -169,6 +169,8 @@ def main():
     ap.add_argument("--watch", type=float, default=0,
                     help="refresh every N seconds instead of printing once")
     args = ap.parse_args()
+    if args.p is not None and args.p >= 1e6:
+        args.p = float("inf")
 
     header = (f"{'job':>8} {'model':>10} {'mode':>9} {'p':>4} "
               f"{'step':>7} {'tokens':>6} {'val':>8} {'best':>8} "

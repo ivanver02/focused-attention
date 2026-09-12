@@ -86,6 +86,8 @@ def main():
     ap.add_argument("--include-finished", action="store_true")
     ap.add_argument("--per-run", action="store_true")
     args = ap.parse_args()
+    if args.p is not None:
+        args.p = [float("inf") if p >= 1e6 else p for p in args.p]
 
     jobs = set(args.jobs) if args.jobs else None
     runs = [(f, x, y) for f, x, y in load(args.log_dir, args.include_finished)
