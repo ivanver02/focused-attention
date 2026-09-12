@@ -112,8 +112,7 @@ def fig_bestval(recs, out_dir):
         
         for mode, marker, ls, col, label in [
                 ("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
-                ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)"),
-                ("rmsnorm_qk", "^", "-.", "#7f7f7f", "RMSNorm-QK (baseline)")]:
+                ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)")]:
             ks = sorted({k[2] for k in d if k[0] == arch and k[1] == mode})
             if not ks:
                 continue
@@ -142,6 +141,23 @@ def fig_bestval(recs, out_dir):
             ika_mean = np.mean([r["best_val_loss"] for r in ika])
             ax.axhline(ika_mean, color="#9467bd", ls="-.", linewidth=1.2,
                        label=f"IKA Song et al. ({ika_mean:.4f})")
+
+        rms = [r["best_val_loss"] for r in recs
+               if r["arch"] == arch and r["mode"] == "rmsnorm_qk" and r["p"] == 2.0
+               and not r["diverged"] and not r.get("lr_override", False)
+               and math.isfinite(r["best_val_loss"])]
+        if rms:
+            rm = float(np.mean(rms))
+            rse = float(np.std(rms, ddof=1) / math.sqrt(len(rms))) if len(rms) > 1 else 0.0
+            ax.axhspan(rm - rse, rm + rse, facecolor=to_rgba("#555555", 0.20),
+                       edgecolor=to_rgba("#555555", 0.55), linewidth=0.8, zorder=1)
+            ax.axhline(rm, color="#555555", ls=":", linewidth=2.8, zorder=4,
+                       label=f"RMSNorm-QK (baseline) ({rm:.4f})")
+            ax.annotate(f"RMSNorm-QK {rm:.4f}", xy=(0.025, rm),
+                        xycoords=("axes fraction", "data"),
+                        fontsize=9, color="#333333", va="center", ha="left", zorder=7,
+                        bbox=dict(boxstyle="round,pad=0.2", fc="white",
+                                  ec="#555555", linewidth=0.8, alpha=0.95))
 
         ax.set_xticks(range(len(all_ks)))
         ax.set_xticklabels([plabel(p) for p in all_ks])

@@ -28,6 +28,8 @@ K="${K:-1}"
 NGPU="${NGPU:-1}"
 CPUS="${CPUS:-8}"
 MEM="${MEM:-32gb}"
+MAX_LR="${MAX_LR:-6e-4}"
+MIN_LR="${MIN_LR:-6e-5}"
 SUFFIX="${SUFFIX:-}"
 if [ "${LP_INIT_MODE:-dk}" = "EqualStart" ] && [[ "${SUFFIX}" != *"EqualStart"* ]]; then
     SUFFIX="${SUFFIX}_EqualStart"
@@ -52,6 +54,7 @@ if $LAUNCH src/train_gpt2.py \
     --hellaswag "$WORK/data/hellaswag_val.jsonl" $LAMBADA_ARGS \
     --eff_batch_tokens 131072 \
     --total_tokens "$TOTAL_TOKENS" --micro_batch "$MICRO" \
+    --max_lr "$MAX_LR" --min_lr "$MIN_LR" \
     --val_every "${VAL_EVERY:-200}" --val_steps "${VAL_STEPS:-20}" \
     --compile \
     --out "$WORK/runs_gpt2${SUFFIX}" --ckpt_dir "$WORK/checkpoints${SUFFIX}"

@@ -15,11 +15,13 @@ runs_gpt2_invalid_old/
 runs_gpt2_old/
 runs_gpt2_pilot*/
 runs_gpt2_EqualStart/
+figures_email/
 runs_EqualStart/
 checkpoints*/
 logs/
 logs_EqualStart/
 runs_manifest.txt
+runs_manifest_rmsnorm.txt
 runs_manifest_fine.txt
 stats_report.txt
 *.job
