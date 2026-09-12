@@ -86,7 +86,8 @@ def parse(path):
                 ckpt_step = max(ckpt_step or 0, int(m.group(1)))
             m = STEP_RE.match(line)
             if m:
-                rows.append((int(m.group(1)), to_float(m.group(2)), to_float(m.group(3))))
+                rows.append((int(m.group(1)), to_float(m.group(2)), to_float(m.group(3)),
+                             float(m.group(4).replace(",", ""))))
     if not meta or not rows:
         return None
     m = JOB_RE.search(path)
@@ -134,19 +135,23 @@ def summarize(rec, rows, chunks):
         flags.append(f"spikes={spikes}")
     if not flags:
         flags.append("ok")
-    eff = rec["budget"][1]
+    max_steps, eff = rec["budget"]
+    step, toks = rows[-1][0], rows[-1][3]
+    remaining = (max_steps - step) * eff if max_steps > 0 else 0
+    eta_h = remaining / toks / 3600 if toks > 0 and remaining > 0 else float("nan")
     return dict(job=rec["job"], model=rec["meta"][0], mode=rec["meta"][1],
-                p=rec["meta"][2], step=rows[-1][0], chunks=chunks,
+                p=rec["meta"][2], step=step, chunks=chunks,
                 val=vals[-1], best=best, gn=gns[-1],
-                gnmax=max(recent) if recent else float("nan"),
-                gbtok=rows[-1][0] * eff / 1e9, flag=",".join(flags))
+                gnmax=max(recent) if recent else float("nan"), eta_h=eta_h,
+                gbtok=step * eff / 1e9, flag=",".join(flags))
 
 
 def fmt(rec):
+    eta = "-" if not math.isfinite(rec["eta_h"]) else f"{rec['eta_h']:>5.1f}h"
     return (f"{rec['job']:>8} {rec['model']:>10} {rec['mode']:>9} {plabel(rec['p']):>4} "
             f"{rec['step']:>7} {rec['gbtok']:>6.2f} {rec['val']:>8.4f} {rec['best']:>8.4f} "
             f"{rec['val'] - rec['best']:>+7.4f} {rec['gn']:>9.2f} {rec['gnmax']:>9.2f} "
-            f"{rec['chunks']:>3}  {rec['flag']}")
+            f"{rec['chunks']:>3} {eta:>6}  {rec['flag']}")
 
 
 def main():
@@ -167,7 +172,7 @@ def main():
 
     header = (f"{'job':>8} {'model':>10} {'mode':>9} {'p':>4} "
               f"{'step':>7} {'tokens':>6} {'val':>8} {'best':>8} "
-              f"{'dVal':>7} {'gn':>9} {'gnMax':>9} {'ck':>3}  flag")
+              f"{'dVal':>7} {'gn':>9} {'gnMax':>9} {'ck':>3} {'ETA':>6}  flag")
     while True:
         now = time.time()
         files = [r for r in (parse(p) for p in glob.glob(os.path.join(args.log_dir, "*.out")))
