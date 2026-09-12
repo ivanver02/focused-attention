@@ -39,15 +39,28 @@ def plabel(p):
     return "inf" if p == float("inf") else f"{p:g}"
 
 
-def running_ids():
-    try:
-        out = subprocess.run(["squeue", "-h", "-o", "%i"],
-                             capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
-        return None
-    return {tok.split("_")[0] for tok in out.stdout.split()}
+def running_ids(squeue_args=None):
+    cmds = [squeue_args] if squeue_args else [
+        ["squeue", "-p", "gpu_partition"],
+        ["squeue"],
+        ["squeue", "-h", "-o", "%i", "-p", "gpu_partition"],
+        ["squeue", "-h", "-o", "%i"],
+    ]
+    for cmd in cmds:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if out.returncode != 0:
+            continue
+        ids = set()
+        for line in out.stdout.splitlines():
+            fields = line.split()
+            if fields and re.fullmatch(r"\d+(?:_\d+)?", fields[0]):
+                ids.add(fields[0].split("_")[0])
+        if ids:
+            return ids
+    return None
 
 
 def parse(path):
@@ -145,6 +158,9 @@ def main():
                     help="mtime window when squeue is unavailable or --include-finished")
     ap.add_argument("--mode", default=None, help="restrict to one mode")
     ap.add_argument("--p", type=float, default=None, help="restrict to one p")
+    ap.add_argument("--squeue", default=None,
+                    help="custom squeue command, e.g. 'squeue -tr' (your cluster wraps squeue)")
+    ap.add_argument("--debug", action="store_true", help="show the job ids squeue returned")
     ap.add_argument("--watch", type=float, default=0,
                     help="refresh every N seconds instead of printing once")
     args = ap.parse_args()
@@ -160,7 +176,10 @@ def main():
         for r in files:
             by_meta.setdefault(r["meta"], []).append(r)
 
-        live = running_ids()
+        squeue_args = args.squeue.split() if args.squeue else None
+        live = running_ids(squeue_args)
+        if args.debug:
+            print(f"[debug] squeue ids: {sorted(live) if live else live}")
         if args.include_finished or live is None:
             if live is None and not args.include_finished:
                 print("[warn] squeue unavailable; falling back to the mtime window")
