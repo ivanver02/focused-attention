@@ -1,14 +1,16 @@
 """
 Live status of in-flight runs, parsed straight from the Slurm logs.
 
-    python src/watch_runs.py                 # logs/ touched in the last 2 h
-    python src/watch_runs.py --since-min 0   # every log ever written
-    python src/watch_runs.py --mode std      # only the std family
-    python src/watch_runs.py --watch 60      # refresh every minute
+    python src/watch_runs.py                 # only jobs still in squeue
+    python src/watch_runs.py --include-finished
+    python src/watch_runs.py --watch 60
 
-Only the gpt2 trainer prints a per-step line, so it lists one row per live log
-file (job id included, since the LR is not echoed to the log). The char-level
-array writes nothing per step and is better followed with squeue.
+By default it asks squeue for the running job ids and keeps only those logs, so
+a cancelled or finished job no longer shows up just because its log was written
+recently. Logs are also stitched across requeues: a job resumes from the step
+the previous chunk checkpointed, and the chain is followed backwards so val and
+best cover the whole run, not just the current 2 h chunk. The char-level array
+writes nothing per step and is better followed with squeue.
 """
 
 import argparse
@@ -16,13 +18,16 @@ import glob
 import math
 import os
 import re
+import subprocess
 import time
 
 RUN_RE = re.compile(r"run:\s*model=(\S+)\s+mode=(\S+)\s+p=(\S+)\s+fold=(\d+)\s+seed=(\d+)")
 HDR_RE = re.compile(r"max_steps=(\d+)\s+eff_batch_tokens=(\d+)")
 STEP_RE = re.compile(r"^step (\d+)/\d+ val ([0-9.]+|nan|inf) "
                      r"gradnorm ([0-9.]+|nan|inf) ([\d,]+) tok/s")
-JOB_RE = re.compile(r"\.(\d+)\.out$")
+RESUME_RE = re.compile(r"\[resume\] \S+ from step (\d+)/")
+CKPT_RE = re.compile(r"\[(?:ckpt|walltime)\][^\n]*?(\d+)/\d+")
+JOB_RE = re.compile(r"\.(\d+)(?:_\d+)?\.out$")
 SPIKE = 100.0
 
 
@@ -34,8 +39,20 @@ def plabel(p):
     return "inf" if p == float("inf") else f"{p:g}"
 
 
+def running_ids():
+    try:
+        out = subprocess.run(["squeue", "-h", "-o", "%i"],
+                             capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return {tok.split("_")[0] for tok in out.stdout.split()}
+
+
 def parse(path):
     meta, budget, rows = None, (0, 131072), []
+    resume_from, ckpt_step = None, None
     with open(path, errors="ignore") as f:
         for line in f:
             if meta is None:
@@ -48,17 +65,46 @@ def parse(path):
             m = HDR_RE.search(line)
             if m:
                 budget = (int(m.group(1)), int(m.group(2)))
+            m = RESUME_RE.search(line)
+            if m:
+                resume_from = int(m.group(1))
+            m = CKPT_RE.search(line)
+            if m:
+                ckpt_step = max(ckpt_step or 0, int(m.group(1)))
             m = STEP_RE.match(line)
             if m:
                 rows.append((int(m.group(1)), to_float(m.group(2)), to_float(m.group(3))))
-    return meta, budget, rows
-
-
-def summarize(path):
-    meta, (max_steps, eff), rows = parse(path)
     if not meta or not rows:
         return None
-    job = (JOB_RE.search(path) or [None, "?"])[1]
+    m = JOB_RE.search(path)
+    return dict(path=path, meta=meta, budget=budget, rows=rows,
+                resume_from=resume_from, ckpt_step=ckpt_step,
+                last_step=rows[-1][0], job=m.group(1) if m else "?",
+                mtime=os.path.getmtime(path))
+
+
+def chain(rec, by_meta):
+    linked, seen = [rec], {rec["path"]}
+    cur = rec
+    while cur["resume_from"] is not None:
+        want = cur["resume_from"]
+        cands = [f for f in by_meta[cur["meta"]]
+                 if f["path"] not in seen
+                 and (f["ckpt_step"] == want or f["last_step"] == want)]
+        if not cands:
+            break
+        cands.sort(key=lambda f: (f["ckpt_step"] == want, f["last_step"]))
+        cur = cands[-1]
+        linked.append(cur)
+        seen.add(cur["path"])
+    merged = {}
+    for f in linked:
+        for row in f["rows"]:
+            merged[row[0]] = row
+    return [merged[s] for s in sorted(merged)], len(linked), [f["path"] for f in linked]
+
+
+def summarize(rec, rows, chunks):
     vals = [r[1] for r in rows]
     gns = [r[2] for r in rows]
     finite_vals = [v for v in vals if math.isfinite(v)]
@@ -75,8 +121,9 @@ def summarize(path):
         flags.append(f"spikes={spikes}")
     if not flags:
         flags.append("ok")
-    return dict(job=job, model=meta[0], mode=meta[1], p=meta[2],
-                step=rows[-1][0], max_steps=max_steps or rows[-1][0], n=len(rows),
+    eff = rec["budget"][1]
+    return dict(job=rec["job"], model=rec["meta"][0], mode=rec["meta"][1],
+                p=rec["meta"][2], step=rows[-1][0], chunks=chunks,
                 val=vals[-1], best=best, gn=gns[-1],
                 gnmax=max(recent) if recent else float("nan"),
                 gbtok=rows[-1][0] * eff / 1e9, flag=",".join(flags))
@@ -85,15 +132,17 @@ def summarize(path):
 def fmt(rec):
     return (f"{rec['job']:>8} {rec['model']:>10} {rec['mode']:>9} {plabel(rec['p']):>4} "
             f"{rec['step']:>7} {rec['gbtok']:>6.2f} {rec['val']:>8.4f} {rec['best']:>8.4f} "
-            f"{rec['val'] - rec['best']:>+7.4f} {rec['gn']:>9.2f} {rec['gnmax']:>9.2f}  "
-            f"{rec['flag']}")
+            f"{rec['val'] - rec['best']:>+7.4f} {rec['gn']:>9.2f} {rec['gnmax']:>9.2f} "
+            f"{rec['chunks']:>3}  {rec['flag']}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log_dir", nargs="?", default="logs")
+    ap.add_argument("--include-finished", action="store_true",
+                    help="ignore squeue and use the mtime window instead")
     ap.add_argument("--since-min", type=float, default=120,
-                    help="only logs written in the last N minutes (0 = all)")
+                    help="mtime window when squeue is unavailable or --include-finished")
     ap.add_argument("--mode", default=None, help="restrict to one mode")
     ap.add_argument("--p", type=float, default=None, help="restrict to one p")
     ap.add_argument("--watch", type=float, default=0,
@@ -102,25 +151,42 @@ def main():
 
     header = (f"{'job':>8} {'model':>10} {'mode':>9} {'p':>4} "
               f"{'step':>7} {'tokens':>6} {'val':>8} {'best':>8} "
-              f"{'dVal':>7} {'gn':>9} {'gnMax':>9}  flag")
+              f"{'dVal':>7} {'gn':>9} {'gnMax':>9} {'ck':>3}  flag")
     while True:
         now = time.time()
+        files = [r for r in (parse(p) for p in glob.glob(os.path.join(args.log_dir, "*.out")))
+                 if r is not None]
+        by_meta = {}
+        for r in files:
+            by_meta.setdefault(r["meta"], []).append(r)
+
+        live = running_ids()
+        if args.include_finished or live is None:
+            if live is None and not args.include_finished:
+                print("[warn] squeue unavailable; falling back to the mtime window")
+            heads = [r for r in files
+                     if args.since_min <= 0 or now - r["mtime"] <= args.since_min * 60]
+        else:
+            heads = [r for r in files if r["job"] in live]
+
+        chains = [(h,) + chain(h, by_meta) for h in heads]
+        covered = {p for _, _, _, linked in chains for p in linked[1:]}
         recs = []
-        for path in glob.glob(os.path.join(args.log_dir, "*.out")):
-            if args.since_min > 0 and now - os.path.getmtime(path) > args.since_min * 60:
+        for head, rows, chunks, _ in chains:
+            if head["path"] in covered:
                 continue
-            rec = summarize(path)
-            if rec is None:
-                continue
+            rec = summarize(head, rows, chunks)
             if args.mode and rec["mode"] != args.mode:
                 continue
             if args.p is not None and rec["p"] != args.p:
                 continue
             recs.append(rec)
         recs.sort(key=lambda r: (r["mode"], r["p"], r["step"]))
+
         if args.watch:
             os.system("cls" if os.name == "nt" else "clear")
-        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  ({len(recs)} live runs)")
+        src = "squeue" if (live is not None and not args.include_finished) else "mtime"
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  ({len(recs)} live runs, {src})")
         print(header)
         print("-" * len(header))
         for rec in recs:
