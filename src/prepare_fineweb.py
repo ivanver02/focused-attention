@@ -68,6 +68,8 @@ def main():
                         help="documents tokenized per batch")
     parser.add_argument("--num_threads", type=int, default=8,
                         help="tokenizer threads used per batch")
+    parser.add_argument("--data_files", default=None,
+                        help="local parquet glob; if omitted, stream from the HF hub")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -76,9 +78,14 @@ def main():
     enc = tiktoken.get_encoding("gpt2")
     eot = enc._special_tokens['<|endoftext|>']
 
-    print("Connecting to HuggingFaceFW/fineweb-edu (sample-10BT)...")
-    fw = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT",
-                      split="train", streaming=True)
+    if args.data_files:
+        print(f"Reading local parquet: {args.data_files}")
+        fw = load_dataset("parquet", data_files=args.data_files,
+                          split="train", streaming=True)
+    else:
+        print("Connecting to HuggingFaceFW/fineweb-edu (sample-10BT)...")
+        fw = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT",
+                          split="train", streaming=True)
     stream = TokenStream(iter(fw), enc, eot, args.batch_docs, args.num_threads)
     print(f"Tokenizing with {args.num_threads} threads, {args.batch_docs} docs/batch")
 

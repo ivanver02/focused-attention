@@ -17,5 +17,13 @@ WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
 mkdir -p logs
 
+DATA_FILES="${DATA_FILES:-}"
+if [ -n "$DATA_FILES" ]; then
+    export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1
+    DF_ARGS=(--data_files "$DATA_FILES")
+else
+    DF_ARGS=()
+fi
+
 python -u src/prepare_fineweb.py --num_shards "${NUM_SHARDS:-100}" \
-    --num_threads "${NUM_THREADS:-8}" --batch_docs "${BATCH_DOCS:-2000}"
+    --num_threads "${NUM_THREADS:-8}" --batch_docs "${BATCH_DOCS:-2000}" "${DF_ARGS[@]}"
