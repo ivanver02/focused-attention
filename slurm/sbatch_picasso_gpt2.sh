@@ -6,11 +6,12 @@
 #SBATCH --mem=32gb
 #SBATCH --gres=gpu:1
 #SBATCH --constraint=a100
-#SBATCH --time=08:00:00
+#SBATCH --time=02:00:00
 #SBATCH --error=logs/lp_gpt2_%x.%J.err
 #SBATCH --output=logs/lp_gpt2_%x.%J.out
 
 set -euo pipefail
+export PYTHONUNBUFFERED=1
 export PATH="$FSCRATCH/conda_envs/lp/bin:$PATH"
 
 WORK="$FSCRATCH/focused_attention"
