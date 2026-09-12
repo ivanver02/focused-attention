@@ -17,6 +17,9 @@ WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
 
 SUFFIX="${SUFFIX:-}"
+if [ "${LP_INIT_MODE:-dk}" = "EqualStart" ] && [[ "${SUFFIX}" != *"EqualStart"* ]]; then
+    SUFFIX="${SUFFIX}_EqualStart"
+fi
 OUT="$WORK/runs${SUFFIX}"
 mkdir -p logs "$OUT"
 

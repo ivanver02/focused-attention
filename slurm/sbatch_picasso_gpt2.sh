@@ -28,6 +28,9 @@ NGPU="${NGPU:-1}"
 CPUS="${CPUS:-8}"
 MEM="${MEM:-32gb}"
 SUFFIX="${SUFFIX:-}"
+if [ "${LP_INIT_MODE:-dk}" = "EqualStart" ] && [[ "${SUFFIX}" != *"EqualStart"* ]]; then
+    SUFFIX="${SUFFIX}_EqualStart"
+fi
 LAMBADA="${LAMBADA:-$WORK/data/lambada_openai_val.jsonl}"
 mkdir -p logs "$WORK/runs_gpt2${SUFFIX}" "$WORK/checkpoints${SUFFIX}"
 
