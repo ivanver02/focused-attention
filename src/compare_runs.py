@@ -73,8 +73,19 @@ def load_live_series(log_dir, modes, pset):
     return by
 
 
-def interp_at(x, y, t):
-    return float(np.interp(t, x, y)) if x[0] <= t <= x[-1] else float("nan")
+def best_upto(x, y, t):
+    m = x <= t + 1e-6
+    return float(y[m].min()) if m.any() else float("nan")
+
+
+def mean_on_grid(store, n=200):
+    xs = [x for x, _, _ in store.values()]
+    lo, hi = max(a[0] for a in xs), min(a[-1] for a in xs)
+    if hi <= lo:
+        return None
+    grid = np.linspace(lo, hi, n)
+    ys = np.mean([np.interp(grid, x, y) for x, y, _ in store.values()], axis=0)
+    return grid, ys
 
 
 def main():
@@ -99,24 +110,18 @@ def main():
         mode, p = key
         dl = done.get(key, {})
         lv = live.get(key, {})
+        dfin = float(np.mean([y.min() for _, y, _ in dl.values()])) if dl else float("nan")
         if not lv:
-            dlx = np.mean([x for x, _, _ in dl.values()], axis=0)
-            dly = np.mean([y for _, y, _ in dl.values()], axis=0)
             print(f"{mode:>5} {plabel(p):>4} {'-':>8} {'-':>9} {'-':>9} "
-                  f"{dly.min():>9.4f} {'-':>7} {'-':>10}")
+                  f"{dfin:>9.4f} {'-':>7} {'-':>10}")
             continue
-        lx = np.mean([x for x, _, _ in lv.values()], axis=0)
-        ly = np.mean([y for _, y, _ in lv.values()], axis=0)
-        tok, lbest = float(lx[-1]), float(ly.min())
+        tok = min(x[-1] for x, _, _ in lv.values())
+        lbest = float(np.mean([best_upto(x, y, tok) for x, y, _ in lv.values()]))
         if dl:
-            dx = np.mean([x for x, _, _ in dl.values()], axis=0)
-            dy = np.mean([y for _, y, _ in dl.values()], axis=0)
-            dat = interp_at(dx, dy, tok)
-            dfin = float(dy.min())
-            gap = lbest - dat
-            proj = dfin + gap
+            dat = float(np.mean([best_upto(x, y, tok) for x, y, _ in dl.values()]))
+            gap, proj = lbest - dat, dfin + (lbest - dat)
         else:
-            dat = dfin = gap = proj = float("nan")
+            dat = gap = proj = float("nan")
         print(f"{mode:>5} {plabel(p):>4} {tok:>7.2f}B {lbest:>9.4f} "
               f"{dat:>9.4f} {dfin:>9.4f} {gap:>+7.4f} {proj:>10.4f}")
 
@@ -160,12 +165,6 @@ def main():
     ps = sorted({k[1] for k in keys})
     colors = {p: c for p, c in zip(ps, plt.cm.tab10.colors)}
 
-    def mean_curve(store):
-        arrs = [x for x, _, _ in store.values()]
-        if len(arrs) < 2 or len({len(a) for a in arrs}) > 1:
-            return None
-        return np.mean(arrs, axis=0), np.mean([y for _, y, _ in store.values()], axis=0)
-
     for ax in axes:
         for key in keys:
             mode, p = key
@@ -174,12 +173,12 @@ def main():
                     continue
                 for x, y, _ in store.values():
                     ax.plot(x, y, color=colors[p], ls=ls, lw=0.8, alpha=0.25)
-                mc = mean_curve(store)
+                mc = mean_on_grid(store)
                 if mc:
                     ax.plot(mc[0], mc[1], color=colors[p], ls=ls, lw=2.3)
 
     allstore = [s for k in keys for s in (done.get(k, {}), live.get(k, {})) if s]
-    ymin = min(np.mean([y for _, y, _ in s.values()], axis=0).min() for s in allstore)
+    ymin = min(float(np.min(y)) for s in allstore for _, y, _ in s.values())
     axes[0].set_ylim(ymin - 0.05, ymin + 0.7)
     axes[0].set_xlim(left=0)
     axes[0].set_title("Full")
