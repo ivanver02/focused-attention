@@ -133,7 +133,7 @@ def main():
         for s in sorted(set(dl) & set(lv)):
             lx, ly, _ = lv[s]
             dx, dy, _ = dl[s]
-            mask = dx <= lx[-1]
+            mask = dx <= lx[-1] + 1e-6
             if mask.sum() == 0:
                 continue
             lb.append(float(ly.min()))
@@ -156,36 +156,50 @@ def main():
     if args.out is None:
         return
     os.makedirs(args.out, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(7.6, 4.6))
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.6))
     ps = sorted({k[1] for k in keys})
     colors = {p: c for p, c in zip(ps, plt.cm.tab10.colors)}
 
     def mean_curve(store):
-        xs = np.mean([x for x, _, _ in store.values()], axis=0)
-        ys = np.mean([y for _, y, _ in store.values()], axis=0)
-        return xs, ys
+        arrs = [x for x, _, _ in store.values()]
+        if len(arrs) < 2 or len({len(a) for a in arrs}) > 1:
+            return None
+        return np.mean(arrs, axis=0), np.mean([y for _, y, _ in store.values()], axis=0)
 
-    for key in keys:
-        mode, p = key
-        for store, ls in ((done.get(key, {}), "--"), (live.get(key, {}), "-")):
-            if not store:
-                continue
-            for x, y, _ in store.values():
-                ax.plot(x, y, color=colors[p], ls=ls, lw=0.8, alpha=0.25)
-            x, y = mean_curve(store)
-            ax.plot(x, y, color=colors[p], ls=ls, lw=2.3)
+    for ax in axes:
+        for key in keys:
+            mode, p = key
+            for store, ls in ((done.get(key, {}), "--"), (live.get(key, {}), "-")):
+                if not store:
+                    continue
+                for x, y, _ in store.values():
+                    ax.plot(x, y, color=colors[p], ls=ls, lw=0.8, alpha=0.25)
+                mc = mean_curve(store)
+                if mc:
+                    ax.plot(mc[0], mc[1], color=colors[p], ls=ls, lw=2.3)
 
-    ymin = min(np.mean([y for _, y, _ in s.values()], axis=0).min()
-               for k in keys for s in (done.get(k, {}), live.get(k, {})) if s)
-    ax.set_ylim(ymin - 0.05, ymin + 0.7)
-    ax.set_xlim(left=0)
-    ax.set_xlabel("Tokens (billions)")
-    ax.set_ylabel("Validation loss")
-    ax.set_title("Live vs finished (solid = live, dashed = done)")
+    allstore = [s for k in keys for s in (done.get(k, {}), live.get(k, {})) if s]
+    ymin = min(np.mean([y for _, y, _ in s.values()], axis=0).min() for s in allstore)
+    axes[0].set_ylim(ymin - 0.05, ymin + 0.7)
+    axes[0].set_xlim(left=0)
+    axes[0].set_title("Full")
+
+    live_max = max((x[-1] for k in live for x, _, _ in live[k].values()), default=1.0)
+    zx = live_max * 1.10
+    zy = [v for s in allstore for x, y, _ in s.values()
+          for xi, v in zip(x, y) if xi <= zx]
+    if zy:
+        axes[1].set_ylim(min(zy) - 0.03, max(zy) + 0.03)
+    axes[1].set_xlim(0, zx)
+    axes[1].set_title(f"Zoom to live (<= {live_max:.2f}B)")
+
+    for ax in axes:
+        ax.set_xlabel("Tokens (billions)")
+        ax.set_ylabel("Validation loss")
     handles = [Line2D([0], [0], color=colors[p], lw=2.3, label=f"$p$={plabel(p)}") for p in ps]
     handles += [Line2D([0], [0], color="#444444", lw=2.0, ls="-", label="live"),
                 Line2D([0], [0], color="#444444", lw=2.0, ls="--", label="done")]
-    ax.legend(handles=handles, fontsize=9)
+    axes[1].legend(handles=handles, fontsize=9)
     fig.tight_layout()
     out = os.path.join(args.out, "fig_compare.pdf")
     for ext in (".pdf", ".png"):

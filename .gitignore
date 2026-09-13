@@ -18,6 +18,7 @@ runs_gpt2_EqualStart/
 runs_gpt2_10B_EqualStart
 runs_gpt2_10B_lr2e4_EqualStart
 figures_email/
+figures_compare/
 runs_EqualStart/
 checkpoints*/
 logs/
