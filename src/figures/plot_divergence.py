@@ -4,7 +4,7 @@
 # run was stopped part way.
 
 """
-  python src/plot_divergence.py logs_divergence/ figures_divergence/
+  python -m src.figures.plot_divergence logs_divergence/ figures_divergence/
 """
 
 import argparse, glob, os, re

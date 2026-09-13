@@ -18,7 +18,7 @@ Data: a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
 containing "train"/"val" (Karpathy build-nanogpt format). Pre-tokenized
 edu_fineweb10B shards can be used directly or generated with fineweb.py.
 
-  torchrun --standalone --nproc_per_node=8 src/train_gpt2.py \
+  torchrun --standalone --nproc_per_node=8 -m src.training.train_gpt2 \
       --model gpt2-small --mode qk --p 4 --fold 0 --seed 0 \
       --data $FSCRATCH/data/edu_fineweb10B --total_tokens 10_000_000_000 \
       --hellaswag $FSCRATCH/data/hellaswag_val.jsonl --out $FSCRATCH/runs_gpt2
@@ -35,7 +35,7 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
 
-from lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
+from src.model.lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
 
 
 def record_staleness(rec_path):

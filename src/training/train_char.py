@@ -4,10 +4,10 @@
 Character-level GPT trainer on Tiny Shakespeare. One process trains one
 (arch, mode, p, fold, seed) configuration and saves a JSON record:
 
-  python src/train_char.py --arch nanogpt --mode qk --p 4 --fold 0 --seed 0 \
+  python -m src.training.train_char --arch nanogpt --mode qk --p 4 --fold 0 --seed 0 \
       --data tinyshakespeare.txt --out runs/
 
-The experimental grid is defined in src/enumerate_runs.py. All p values share
+The experimental grid is defined in src/tools/enumerate_runs.py. All p values share
 identical contiguous k-fold splits and seeds for paired evaluation. Runs execute
 under bf16 autocast with deterministic seeding, and runs with non-finite loss are
 marked as diverged. Records store validation loss history and diagnostic metrics
@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from lp_attention import build_attention, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
+from src.model.lp_attention import build_attention, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
 
 
 TRAIN_IMPL_VERSION = 1

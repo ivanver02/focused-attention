@@ -1,8 +1,8 @@
 """
 Validation loss vs tokens for the in-flight runs, stitching requeue chunks.
 
-    python src/plot_live.py logs figures_live --mode qk --p 2 4
-    python src/plot_live.py logs figures_live --mode std --p 2 8 1e9
+    python -m src.figures.plot_live logs figures_live --mode qk --p 2 4
+    python -m src.figures.plot_live logs figures_live --mode std --p 2 8 1e9
 
 One thin line per seed, a thick mean line, and markers at the 2B budget. The
 y axis is clipped around the best loss so the late curve stays readable.
@@ -19,7 +19,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-from watch_runs import parse, chain, running_ids
+from src.common.logs import parse, chain, running_ids
 
 
 def plabel(p):

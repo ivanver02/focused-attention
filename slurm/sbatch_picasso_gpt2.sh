@@ -48,7 +48,7 @@ fi
 
 echo "run: model=$MODEL mode=$MODE p=$P fold=$FOLD seed=$SEED tokens=$TOTAL_TOKENS ngpu=$NGPU"
 
-if $LAUNCH src/train_gpt2.py \
+if $LAUNCH -m src.training.train_gpt2 \
     --model "$MODEL" --mode "$MODE" --p "$P" --fold "$FOLD" --seed "$SEED" --k "$K" \
     --data "$WORK/data/edu_fineweb10B" \
     --hellaswag "$WORK/data/hellaswag_val.jsonl" $LAMBADA_ARGS \

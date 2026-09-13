@@ -5,14 +5,14 @@ Times full training iterations (forward, backward, optimizer step) under bf16
 autocast on one GPU across (mode, p) configurations and baselines to evaluate
 throughput parity with standard FlashAttention.
 
-  python src/bench_speed.py --arch nanogpt --steps 30 --warmup 10 \
+  python -m src.tools.bench_speed --arch nanogpt --steps 30 --warmup 10 \
       --data data/tinyshakespeare.txt --out bench_speed.json
 """
 
 import argparse, json, time
 import torch
 
-from train_char import ARCHES, GPT, load_folds, get_batch
+from src.training.train_char import ARCHES, GPT, load_folds, get_batch
 
 
 def time_config(arch, mode, p, data_path, steps, warmup, device, seed=0):

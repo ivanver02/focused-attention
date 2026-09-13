@@ -12,7 +12,7 @@ Reads the records produced by train_char.py (char_level) and train_gpt2.py
   fig_scale_trend               best-p improvement over p=2 across scales
 
 Usage:
-  python src/make_figures.py runs/ figures/
+  python -m src.figures.make_figures runs/ figures/
 """
 
 import argparse, glob, json, math, os

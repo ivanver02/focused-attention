@@ -3,9 +3,9 @@ One-shot status of everything: the runs still going (parsed from the Slurm
 logs, only jobs in squeue) and the ones already finished (their JSON records),
 both with progress.
 
-    python src/report_all.py
-    python src/report_all.py --dirs "runs_gpt2_10B*" --logs logs
-    python src/report_all.py --finished-only
+    python -m src.monitor.report_all
+    python -m src.monitor.report_all --dirs "runs_gpt2_10B*" --logs logs
+    python -m src.monitor.report_all --finished-only
 """
 
 import argparse
@@ -14,18 +14,7 @@ import json
 import math
 import os
 
-from watch_runs import parse, chain, running_ids, summarize
-
-
-def plabel(p):
-    return "inf" if p == float("inf") else f"{p:g}"
-
-
-def norm_p(p):
-    try:
-        return float("inf") if float(p) >= 1e6 else float(p)
-    except (TypeError, ValueError):
-        return float("nan")
+from src.common.logs import parse, chain, running_ids, summarize, plabel, norm_p
 
 
 def load_records(dirs):

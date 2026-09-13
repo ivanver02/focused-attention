@@ -8,9 +8,9 @@ leak), computed on the token range common to the compared runs (so configs are
 compared at the same budget). smEnd is that median at the end of the range,
 i.e. the current smoothed level.
 
-    python src/smooth_val.py logs --mode qk --p 2 4
-    python src/smooth_val.py logs --mode qk --p 2 4 --at-tokens 2.0 --per-run
-    python src/smooth_val.py logs --include-finished --mode std --p 2 8 1e9
+    python -m src.stats.smooth_val logs --mode qk --p 2 4
+    python -m src.stats.smooth_val logs --mode qk --p 2 4 --at-tokens 2.0 --per-run
+    python -m src.stats.smooth_val logs --include-finished --mode std --p 2 8 1e9
 
 Reads the live Slurm logs and stitches requeue chunks like watch_runs; by
 default only jobs still in squeue are used.
@@ -23,16 +23,12 @@ from collections import defaultdict
 
 import numpy as np
 
-from watch_runs import parse, chain, running_ids
+from src.common.logs import parse, chain, running_ids, plabel
 
 try:
     from scipy import stats as _stats
 except ImportError:
     _stats = None
-
-
-def plabel(p):
-    return "inf" if p == float("inf") else f"{p:g}"
 
 
 def rolling_median(y, window):

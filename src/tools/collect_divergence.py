@@ -2,12 +2,12 @@
 Copy the raw Slurm logs of the selected live runs (whole requeue chain) into a
 directory, so a divergence is preserved even if the jobs are cancelled later.
 
-    python src/collect_divergence.py logs_divergence/lr2e4 --mode std --p 8 1e9
-    python src/collect_divergence.py logs_divergence/x --jobs 2306231 2306232
+    python -m src.tools.collect_divergence logs_divergence/lr2e4 --mode std --p 8 1e9
+    python -m src.tools.collect_divergence logs_divergence/x --jobs 2306231 2306232
 
 Then, with the jobs already safe:
 
-    python src/plot_divergence.py logs_divergence/lr2e4 figures_divergence/lr2e4 --mode std
+    python -m src.figures.plot_divergence logs_divergence/lr2e4 figures_divergence/lr2e4 --mode std
 """
 
 import argparse
@@ -16,7 +16,7 @@ import os
 import shutil
 from collections import defaultdict
 
-from watch_runs import parse, chain, running_ids
+from src.common.logs import parse, chain, running_ids
 
 
 def main():

@@ -25,5 +25,5 @@ else
     DF_ARGS=()
 fi
 
-python -u src/prepare_fineweb.py --num_shards "${NUM_SHARDS:-100}" \
+python -u -m src.training.prepare_fineweb --num_shards "${NUM_SHARDS:-100}" \
     --num_threads "${NUM_THREADS:-8}" --batch_docs "${BATCH_DOCS:-2000}" "${DF_ARGS[@]}"

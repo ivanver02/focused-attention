@@ -28,6 +28,6 @@ LINE=$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$MANIFEST")
 echo "TASK ${SLURM_ARRAY_TASK_ID}: $LINE"
 echo "LP_INIT_MODE=${LP_INIT_MODE:-dk}  OUT=$OUT"
 
-time python src/train_char.py $LINE \
+time python -m src.training.train_char $LINE \
     --data "$WORK/data/tinyshakespeare.txt" \
     --out  "$OUT"

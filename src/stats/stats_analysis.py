@@ -9,7 +9,7 @@ a one-sided sign test and a Holm-Bonferroni correction across the family of
 comparisons. Runs flagged lr_override belong to the LR stability sweep and
 are reported in a separate divergence panel.
 
-  python src/stats_analysis.py runs/ > stats_report.txt
+  python -m src.stats.stats_analysis runs/ > stats_report.txt
 """
 
 import glob, json, sys, math

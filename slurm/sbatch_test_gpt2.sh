@@ -19,7 +19,7 @@ mkdir -p logs runs_test
 
 echo "Starting quick GPT-2 Small calibration on 1 GPU..."
 
-python src/train_gpt2.py \
+python -m src.training.train_gpt2 \
     --model gpt2-small \
     --mode qk \
     --p 4 \

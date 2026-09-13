@@ -5,7 +5,7 @@ Finished runs come from their JSON records (full val_history); live runs are
 stitched from the Slurm logs. The table projects each live run's final loss from
 its current gap to the finished curve, so you can predict where it lands.
 
-    python src/compare_runs.py --records runs_gpt2_10B_EqualStart --logs logs \
+    python -m src.monitor.compare_runs --records runs_gpt2_10B_EqualStart --logs logs \
         --mode qk --p 2 4 --out figures_compare
 """
 
@@ -21,20 +21,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-from smooth_val import load as load_live, plabel
+from src.stats.smooth_val import load as load_live
+from src.common.logs import plabel, norm_p
 
 try:
     from scipy import stats as _stats
 except ImportError:
     _stats = None
-
-
-def norm_p(p):
-    try:
-        p = float(p)
-    except (TypeError, ValueError):
-        return float("nan")
-    return float("inf") if p >= 1e6 else p
 
 
 def load_done(dirs, modes, pset):

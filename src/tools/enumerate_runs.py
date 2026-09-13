@@ -3,7 +3,7 @@
 """
 One line per run, looked up by SLURM_ARRAY_TASK_ID. Writes
 runs_manifest.txt, where each line is a set of CLI flags for
-src/train_char.py. Edit the grids below to change the design.
+src/training/train_char.py. Edit the grids below to change the design.
 """
 
 import sys
