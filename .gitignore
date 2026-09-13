@@ -15,6 +15,8 @@ runs_gpt2_invalid_old/
 runs_gpt2_old/
 runs_gpt2_pilot*/
 runs_gpt2_EqualStart/
+runs_gpt2_10B_EqualStart
+runs_gpt2_10B_lr2e4_EqualStart
 figures_email/
 runs_EqualStart/
 checkpoints*/
