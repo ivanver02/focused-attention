@@ -38,6 +38,12 @@ import torch.distributed as dist
 from src.model.lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
 
 
+# bf16 autocast is on by default; --fp32 turns it off (and disables TF32) for the
+# full-precision ablation. Kept as a module flag so the eval helpers, which do not
+# receive args, follow the same setting.
+AUTOCAST = True
+
+
 def record_staleness(rec_path):
     """
     Reason string when a stored record must not be reused, else None
@@ -381,7 +387,7 @@ def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
                 mask[0, max(0, start - 1):] = 1
                 y[mask == 0] = -1
                 with torch.autocast("cuda", dtype=torch.bfloat16,
-                                    enabled=device.startswith("cuda")):
+                                    enabled=device.startswith("cuda") and AUTOCAST):
                     logits, _ = model(x, y)
                 # Length-normalized CE over the ending tokens
                 lp = F.cross_entropy(logits.view(-1, logits.size(-1)),
@@ -434,7 +440,7 @@ def eval_lambada(model, jsonl_path, device, enc, limit=None):
             xt = torch.tensor(x, dtype=torch.long, device=device)[None]
 
             with torch.autocast("cuda", dtype=torch.bfloat16,
-                                enabled=device.startswith("cuda")):
+                                enabled=device.startswith("cuda") and AUTOCAST):
                 logits, _ = model(xt)
             n_correct += int(logits[0, -1].argmax().item() == tgt)
             n_total += 1
@@ -496,6 +502,8 @@ def main():
                     help="seconds between mid-run checkpoints; <=0 disables them")
     ap.add_argument("--compile", action="store_true",
                     help="torch.compile the fused families, ika stays eager")
+    ap.add_argument("--fp32", action="store_true",
+                    help="disable bf16 autocast and TF32 (full-precision ablation)")
 
     # Downstream evals, where a limit of 0 runs the full set
     ap.add_argument("--hellaswag", default="",
@@ -540,10 +548,12 @@ def main():
     master = rank == 0
     dev_type = "cuda" if str(device).startswith("cuda") else "cpu"
 
+    global AUTOCAST
+    AUTOCAST = not args.fp32
     torch.manual_seed(args.seed + rank)
     np.random.seed(args.seed + rank)
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_tf32 = not args.fp32
+    torch.backends.cudnn.allow_tf32 = not args.fp32
 
     # The manifest encodes the max metric as 1e9
     p = float("inf") if args.p >= 1e6 else args.p
@@ -596,7 +606,7 @@ def main():
             for _ in range(args.val_steps):
                 x, y = val_loader.next_batch()
                 x, y = x.to(device), y.to(device)
-                with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda"):
+                with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda" and AUTOCAST):
                     _, loss = model(x, y)
                 tot += loss.detach()
 
@@ -688,7 +698,7 @@ def main():
             if ddp:
                 model.require_backward_grad_sync = (micro == grad_accum - 1)
 
-            with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda"):
+            with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda" and AUTOCAST):
                 _, loss = model(x, y)
             loss = loss / grad_accum
             loss_acc += loss.detach().float()
@@ -762,7 +772,7 @@ def main():
             probe = ShardLoader(args.data, "val", 2, args.block_size, 0, 1, k=1)
             px, _ = probe.next_batch()
             px = px.to(device)
-            with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda"):
+            with torch.autocast(dev_type, dtype=torch.bfloat16, enabled=dev_type == "cuda" and AUTOCAST):
                 ent_m, gap_m = raw_model.attention_metrics(px)
 
         rec = dict(script="train_gpt2", model=args.model, mode=args.mode, p=args.p,

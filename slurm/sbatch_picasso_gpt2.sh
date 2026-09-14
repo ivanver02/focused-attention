@@ -24,6 +24,7 @@ FOLD="${FOLD:-0}"
 SEED="${SEED:-0}"
 TOTAL_TOKENS="${TOTAL_TOKENS:-655360000}"   # 5000 steps of 131,072 tokens
 MICRO="${MICRO:-16}"
+FP32="${FP32:-0}"
 K="${K:-1}"
 NGPU="${NGPU:-1}"
 CPUS="${CPUS:-8}"
@@ -39,6 +40,9 @@ mkdir -p logs "$WORK/runs_gpt2${SUFFIX}" "$WORK/checkpoints${SUFFIX}"
 
 LAMBADA_ARGS=""
 [ -f "$LAMBADA" ] && LAMBADA_ARGS="--lambada $LAMBADA" || true
+
+FP32_ARGS=""
+[ "$FP32" = "1" ] && FP32_ARGS="--fp32"
 
 if [ "$NGPU" -gt 1 ]; then
     LAUNCH="torchrun --standalone --nproc_per_node=$NGPU"
@@ -56,7 +60,7 @@ if $LAUNCH -m src.training.train_gpt2 \
     --total_tokens "$TOTAL_TOKENS" --micro_batch "$MICRO" \
     --max_lr "$MAX_LR" --min_lr "$MIN_LR" \
     --val_every "${VAL_EVERY:-200}" --val_steps "${VAL_STEPS:-20}" \
-    --compile \
+    --compile $FP32_ARGS \
     --out "$WORK/runs_gpt2${SUFFIX}" --ckpt_dir "$WORK/checkpoints${SUFFIX}"
 then
     code=0
