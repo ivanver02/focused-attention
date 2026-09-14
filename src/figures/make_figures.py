@@ -152,7 +152,7 @@ def fig_bestval(recs, out_dir):
             ax.axhspan(rm - rse, rm + rse, facecolor=to_rgba("#555555", 0.20),
                        edgecolor=to_rgba("#555555", 0.55), linewidth=0.8, zorder=1)
             ax.axhline(rm, color="#555555", ls=":", linewidth=2.8, zorder=4,
-                       label=f"RMSNorm-QK (baseline) ({rm:.4f})")
+                       label=f"RMSNorm-QK (reference) ({rm:.4f})")
             ax.annotate(f"RMSNorm-QK {rm:.4f}", xy=(0.025, rm),
                         xycoords=("axes fraction", "data"),
                         fontsize=9, color="#333333", va="center", ha="left", zorder=7,
@@ -397,7 +397,7 @@ def fig_dose(recs, out_dir):
         fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.6))
         series = [("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
                   ("std", "s", "--", "#e07b39", r"Standard scaling ($d_k^{-1/p}$)"),
-                  ("rmsnorm_qk", "^", "-.", "#7f7f7f", "RMSNorm-QK (baseline)")]
+                  ("rmsnorm_qk", "^", "-.", "#7f7f7f", "RMSNorm-QK (reference)")]
 
         for ax, (src, ylabel) in zip(axes, ((d, "Best validation loss"),
                                             (ent, "Attention entropy (nats)"))):

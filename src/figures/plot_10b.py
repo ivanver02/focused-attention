@@ -1,0 +1,219 @@
+import argparse, glob, json, math, os
+from collections import defaultdict
+
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+
+DIRS = {
+    ("qk", 2.0): ["runs_gpt2_10B_EqualStart"],
+    ("qk", 3.0): ["runs_gpt2_10B_InitA", "runs_gpt2_10B_stdp3"],
+    ("qk", 4.0): ["runs_gpt2_10B_InitA"],
+    ("qk", float("inf")): [],
+    ("rmsnorm_qk", 2.0): ["runs_gpt2_10B_rmsnorm"],
+    ("std", 2.0): ["runs_gpt2_10B_EqualStart"],
+    ("std", 2.5): ["runs_gpt2_10B_stdp25"],
+    ("std", 3.0): ["runs_gpt2_10B_stdp3"],
+}
+# qk p3 10B lives in runs_gpt2_10B_pDose_EqualStart (B) / InitA (A) on the
+# cluster; std p2 at 2e-4 in runs_gpt2_10B_lr2e4_EqualStart. Not in this copy.
+OVERRIDE = {}
+BASE = "std p2"
+MODE_LABEL = {"qk": "QK norm (focused)", "std": r"Standard scaling ($d_k^{-1/p}$)",
+              "rmsnorm_qk": "RMSNorm-QK (reference)"}
+COLOR = {"qk": "tab:blue", "std": "tab:orange", "rmsnorm_qk": "tab:green"}
+MARKER = {"qk": "o", "std": "s", "rmsnorm_qk": "^"}
+
+
+def load_10b():
+    by_cfg = defaultdict(list)
+    for (mode, p), dirs in DIRS.items():
+        dirs = OVERRIDE.get((mode, p), dirs)
+        for d in dirs:
+            for fp in glob.glob(os.path.join(d, "*.json")):
+                try:
+                    r = json.load(open(fp))
+                except (OSError, ValueError):
+                    continue
+                if r.get("mode") != mode or float(r.get("p", 0)) != p:
+                    continue
+                v = r.get("best_val_loss")
+                if v is not None and not r.get("diverged"):
+                    vh = r.get("val_history") or []
+                    tok = (vh[-1]["step"] * (r["total_tokens"] / r["max_steps"]) / 1e9) if vh else None
+                    by_cfg[(mode, p)].append((v, tok))
+    return by_cfg
+
+
+def fig_bestval(by_cfg, out_dir):
+    qk_ps = sorted(p for (m, p) in by_cfg if m == "qk")
+    std_ps = sorted(p for (m, p) in by_cfg if m == "std")
+    xs = list(range(len(qk_ps) + len(std_ps)))
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    fig, ax = _panel(ax, by_cfg)
+    save(fig, out_dir, "fig_bestval_gpt2-small_10B")
+
+
+def _panel(ax, by_cfg):
+    stats = {}
+    for (mode, p), rows in by_cfg.items():
+        vals = np.array([v for v, _ in rows])
+        stats[(mode, p)] = (vals.mean(), vals.std(ddof=1) / math.sqrt(len(vals)), len(vals))
+    xs, ticks = [], []
+    x = 0
+    for mode in ("std", "qk"):
+        ps = sorted(p for (m, p) in stats if m == mode)
+        for p in ps:
+            mean, sem, n = stats[(mode, p)]
+            xs.append(x); ticks.append(_plabel(p))
+            c = COLOR[mode]
+            ax.errorbar(x, mean, yerr=sem, marker=MARKER[mode], color=c,
+                        markersize=7, capsize=3, label=None)
+            ax.scatter([x], [mean], color=c, s=22, zorder=5)
+            x += 1
+    # reference at its own x-position is drawn as a horizontal band
+    rmean, rsem, _ = stats[("rmsnorm_qk", 2.0)]
+    ax.axhspan(rmean - rsem, rmean + rsem, color="tab:green", alpha=0.15, lw=0)
+    ax.axhline(rmean, color="tab:green", ls="--", lw=1.2, alpha=0.9,
+               label=MODE_LABEL["rmsnorm_qk"] + f" ({rmean:.4f})")
+    ax.set_xticks(xs); ax.set_xticklabels(ticks)
+    handles = [plt.Line2D([], [], color=COLOR[m], marker=MARKER[m], ls="", markersize=7)
+               for m in ("qk", "std")]
+    handles.append(plt.Line2D([], [], color="tab:green", ls="--"))
+    ax.legend(handles, [MODE_LABEL[m] for m in ("qk", "std")] + [MODE_LABEL["rmsnorm_qk"]],
+              fontsize=8, loc="upper left")
+    ax.set_ylabel("Best val loss")
+    ax.set_title(r"GPT-2 small @10B: best validation loss vs $p$")
+    ax.grid(alpha=0.3)
+    return stats
+
+
+def draw_washout(ax, hist=None):
+    """Delta of (p, p=2) per family across the token budget: best-so-far
+    difference at several budgets, read from the validation histories."""
+    ax = ax or _new_ax()
+    hist = hist or _histories()
+    fig_cfgs = [("qk", 4.0), ("qk", 3.0), ("std", 3.0)]
+    budgets = [0.655, 2.0, 3.3, 6.73, 9.9]
+    for (mode, p) in fig_cfgs:
+        if (mode, p) not in hist:
+            continue
+        base = hist[(mode, 2.0)] if (mode, 2.0) in hist else hist.get(("qk", 2.0))
+        gaps = []
+        for T in budgets:
+            a = best_at(hist[(mode, p)], T)
+            b = best_at(base, T)
+            if a is not None and b is not None:
+                gaps.append((T, a - b))
+        if gaps:
+            ax.plot([t for t, _ in gaps], [d for _, d in gaps], marker="o",
+                    color=COLOR[mode], label=f"{MODE_LABEL[mode]} p={_plabel(p)}")
+    ax.axhline(0, color="k", lw=0.8)
+    ax.set_xlabel("Training budget (B tokens)")
+    ax.set_ylabel(r"best-so-far$(p) - $best-so-far$(p=2)$" + "\n" + r"(positive: $p$ better)")
+    ax.set_title("Early advantage of p>2 washes out with budget")
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+
+
+def _new_ax():
+    return plt.subplots(figsize=(6.0, 4.0))[1]
+
+
+def _histories():
+    """(mode, p) -> list of (tokens_B, val_loss) per run."""
+    out = defaultdict(list)
+    for (mode, p), dirs in DIRS.items():
+        for d in dirs:
+            for fp in glob.glob(os.path.join(d, "*.json")):
+                try:
+                    r = json.load(open(fp))
+                except (OSError, ValueError):
+                    continue
+                if r.get("mode") != mode or float(r.get("p", 0)) != p:
+                    continue
+                vh = r.get("val_history") or []
+                if not vh:
+                    continue
+                eff = r["total_tokens"] / r["max_steps"]
+                out[(mode, p)].append(
+                    ([h["step"] * eff / 1e9 for h in vh], [h["val_loss"] for h in vh]))
+    return out
+
+
+def best_at(hist, T):
+    """Mean best-so-far across runs at budget T."""
+    vals = []
+    for xs, ys in hist:
+        c = [y for x, y in zip(xs, ys) if x <= T + 1e-9]
+        if c:
+            vals.append(min(c))
+    return float(np.mean(vals)) if vals else None
+
+
+def fig_evolution(out_dir):
+    """Validation-loss curves per family, with the budget sweep as separate
+    panels: shows where the early advantage of p>2 turns around."""
+    hist = _histories()
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.3), sharey=True)
+    for ax, mode in zip(axes, ("qk", "std")):
+        ps = sorted(p for (m, p) in hist if m == mode)
+        cmap = matplotlib.colormaps["viridis"]
+        for i, p in enumerate(ps):
+            xs, ys = _mean_curve(hist[(mode, p)])
+            ax.plot(xs, ys, color=cmap(i / max(1, len(ps) - 1)), lw=1.4,
+                    label=f"p={_plabel(p)}")
+        ax.set_xscale("log")
+        ax.set_xlabel("Tokens (B, log)")
+        ax.set_title(MODE_LABEL[mode], fontsize=10)
+        ax.grid(alpha=0.3)
+    axes[0].set_ylabel("Validation loss")
+    axes[0].legend(fontsize=6.5, ncol=2, loc="upper right")
+    fig.suptitle("Validation-curve evolution with p and budget (GPT-2 small)", y=1.02)
+    save(fig, out_dir, "fig_evolution_gpt2-small_10B")
+
+
+def _mean_curve(runs):
+    if not runs:
+        return [], []
+    step_b = 0.2  # eval interval in B tokens (200 steps x 131072)
+    max_len = min(len(x) for x, _ in runs)
+    xs = runs[0][0][:max_len]
+    ys = np.mean([y[:max_len] for _, y in runs], axis=0)
+    return xs, ys
+
+
+def save(fig, out_dir, base):
+    for ext in (".pdf", ".png"):
+        fp = os.path.join(out_dir, f"{base}{ext}")
+        fig.savefig(fp, dpi=200, bbox_inches="tight")
+    print(f"wrote {base}.pdf and {base}.png")
+    plt.close(fig)
+
+
+def _plabel(p):
+    return r"$\infty$" if math.isinf(p) else f"{p:g}"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out_dir")
+    ap.add_argument("--skip-evolution", action="store_true")
+    args = ap.parse_args()
+    os.makedirs(args.out_dir, exist_ok=True)
+    by_cfg = load_10b()
+    print("10B configs loaded:", {k: len(v) for k, v in sorted(by_cfg.items())})
+    fig, ax = plt.subplots(figsize=(6.8, 4.4))
+    _panel(ax, by_cfg)
+    save(fig, args.out_dir, "fig_bestval_gpt2-small_10B")
+    fig2, ax2 = plt.subplots(figsize=(6.0, 4.0))
+    draw_washout(ax2)
+    save(fig2, args.out_dir, "fig_washout_gpt2-small")
+    if not args.skip_evolution:
+        fig_evolution(args.out_dir)
+
+
+if __name__ == "__main__":
+    main()

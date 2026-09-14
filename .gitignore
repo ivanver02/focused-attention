@@ -21,6 +21,7 @@ checkpoints*/
 logs/
 logs_*/
 figures_*/
+figuresPreprint/
 runs_manifest*.txt
 stats_report.txt
 *.job
