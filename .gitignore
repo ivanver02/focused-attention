@@ -36,3 +36,8 @@ data/
 # OS / editor
 .DS_Store
 Thumbs.db
+
+stats_655_A.txt
+stats_655_B.txt
+stats_char_A.txt
+stats_char_B.txt
