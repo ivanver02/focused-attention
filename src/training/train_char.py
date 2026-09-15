@@ -22,7 +22,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.model.lp_attention import build_attention, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
+from src.model.lp_attention import (build_attention, ATTN_IMPL_VERSION,
+                                    ATTN_INIT_VERSION, IKA_IMPL_VERSION)
 
 
 TRAIN_IMPL_VERSION = 1
@@ -50,6 +51,10 @@ def record_staleness(rec_path):
         iv = rec.get("init_version", ATTN_INIT_VERSION)
         if iv != ATTN_INIT_VERSION:
             return f"init_version={iv}, expected {ATTN_INIT_VERSION}"
+    if rec.get("mode") == "ika":
+        kv = rec.get("ika_version", 1)
+        if kv != IKA_IMPL_VERSION:
+            return f"ika_version={kv}, expected {IKA_IMPL_VERSION}"
     if rec.get("train_impl_version") != TRAIN_IMPL_VERSION:
         return f"train_impl_version={rec.get('train_impl_version')}, expected {TRAIN_IMPL_VERSION}"
     return None
@@ -189,7 +194,7 @@ def attention_metrics(model, data, cfg, device, gen):
         # Rebuild the logits as how each family computes them
         fam = getattr(a, "family", getattr(a, "mode", "qk"))
         if fam == "qk":
-            from lp_attention import lp_normalize
+            from src.model.lp_attention import lp_normalize
             q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
             k = lp_normalize(k, a.p)
             logits = q @ k.transpose(-1, -2)
@@ -366,6 +371,7 @@ def main():
     rec = dict(arch=args.arch, mode=args.mode, p=args.p, fold=args.fold,
                seed=args.seed, lr=cfg["lr"], lr_override=args.lr is not None,
                impl_version=ATTN_IMPL_VERSION, init_version=ATTN_INIT_VERSION,
+               ika_version=IKA_IMPL_VERSION,
                train_impl_version=TRAIN_IMPL_VERSION, best_val_loss=best,
                final_train_loss=float(loss.item()) if not diverged else float("nan"),
                attn_entropy=ent, attn_logit_gap=gap, grad_norm_mean=gn_mean,

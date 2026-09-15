@@ -135,30 +135,6 @@ def fig_bestval(recs, out_dir):
                 _note(ax, xpos(p, all_ks), np.mean(d[(arch, mode, p)]),
                       f"{np.mean(d[(arch, mode, p)]):.4f}", 0, dy, col)
                 
-        ika = [r for r in recs if r["arch"] == arch and r["mode"] == "ika"
-               and not r["diverged"] and not r.get("lr_override", False)]
-        if ika:
-            ika_mean = np.mean([r["best_val_loss"] for r in ika])
-            ax.axhline(ika_mean, color="#9467bd", ls="-.", linewidth=1.2,
-                       label=f"IKA Song et al. ({ika_mean:.4f})")
-
-        rms = [r["best_val_loss"] for r in recs
-               if r["arch"] == arch and r["mode"] == "rmsnorm_qk" and r["p"] == 2.0
-               and not r["diverged"] and not r.get("lr_override", False)
-               and math.isfinite(r["best_val_loss"])]
-        if rms:
-            rm = float(np.mean(rms))
-            rse = float(np.std(rms, ddof=1) / math.sqrt(len(rms))) if len(rms) > 1 else 0.0
-            ax.axhspan(rm - rse, rm + rse, facecolor=to_rgba("#555555", 0.20),
-                       edgecolor=to_rgba("#555555", 0.55), linewidth=0.8, zorder=1)
-            ax.axhline(rm, color="#555555", ls=":", linewidth=2.8, zorder=4,
-                       label=f"RMSNorm-QK (reference) ({rm:.4f})")
-            ax.annotate(f"RMSNorm-QK {rm:.4f}", xy=(0.025, rm),
-                        xycoords=("axes fraction", "data"),
-                        fontsize=9, color="#333333", va="center", ha="left", zorder=7,
-                        bbox=dict(boxstyle="round,pad=0.2", fc="white",
-                                  ec="#555555", linewidth=0.8, alpha=0.95))
-
         ax.set_xticks(range(len(all_ks)))
         ax.set_xticklabels([plabel(p) for p in all_ks])
         _style_axis(ax, xrot=30 if len(all_ks) > 8 else 0)
@@ -166,10 +142,51 @@ def fig_bestval(recs, out_dir):
         ax.set_ylabel("Best validation loss")
         ax.set_title(f"Best validation loss vs $p$ ({arch})", fontsize=12)
         ax.legend(fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.26),
-                  ncol=3, frameon=False, title=r"Shaded: $\pm$1 SEM across runs",
+                  ncol=2, frameon=False, title=r"Shaded: $\pm$1 SEM across runs",
                   title_fontsize=8.5)
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_bestval_{arch}")
+        plt.close(fig)
+
+
+def fig_references(recs, out_dir):
+    """Reference methods (RMSNorm, IKA) next to the best qk, per arch."""
+    picks = [("qk", 3.0, "QK norm\n(p=3)", "#1f77b4"),
+             ("rmsnorm_qk", 2.0, "RMSNorm-QK\n(reference)", "#555555"),
+             ("ika", 2.0, "IKA\n(p=2)", "#9467bd"),
+             ("ika", 4.0, "IKA\n(p=4)", "#b58bd6")]
+    for arch in sorted({r["arch"] for r in recs}):
+        labels, means, errs, cols = [], [], [], []
+        for mode, p, lab, col in picks:
+            vals = [r["best_val_loss"] for r in recs
+                    if r["arch"] == arch and r["mode"] == mode and r["p"] == p
+                    and not r["diverged"] and not r.get("lr_override", False)
+                    and math.isfinite(r["best_val_loss"])]
+            if not vals:
+                continue
+            labels.append(lab)
+            means.append(float(np.mean(vals)))
+            errs.append(float(np.std(vals, ddof=1) / math.sqrt(len(vals)))
+                        if len(vals) > 1 else 0.0)
+            cols.append(col)
+        if not labels:
+            continue
+
+        fig, ax = plt.subplots(figsize=(6.2, 3.8))
+        xs = np.arange(len(labels))
+        ax.bar(xs, means, yerr=errs, capsize=4, color=cols, alpha=0.9,
+               edgecolor="white", width=0.62)
+        ax.set_xticks(xs)
+        ax.set_xticklabels(labels, fontsize=9)
+        _style_axis(ax)
+        ax.set_ylabel("Best validation loss")
+        ax.set_title(f"Reference methods ({arch})", fontsize=12)
+        ax.set_ylim(min(means) - 0.008, max(means) + 0.02)
+        for x, m in zip(xs, means):
+            ax.annotate(f"{m:.4f}", (x, m), textcoords="offset points", xytext=(0, 4),
+                        ha="center", fontsize=9)
+        fig.tight_layout()
+        save_both(fig, out_dir, f"fig_references_{arch}")
         plt.close(fig)
 
 
@@ -329,6 +346,37 @@ def fig_curves_paper(recs, out_dir):
             fig.tight_layout()
             save_both(fig, out_dir, f"fig_curves_paper_{arch}_{mode}")
             plt.close(fig)
+
+
+def fig_curves_selected(recs, out_dir):
+    """Two-panel mean validation curves for a selected set of p (nanoGPT)."""
+    selected = [2.0, 2.5, 3.0, 4.0, 6.0, 8.0, float("inf")]
+    plt.rcParams.update({"font.size": 10})
+    fig, axes = plt.subplots(1, 2, figsize=(12.0, 4.6), sharey=True)
+    colors = plt.cm.viridis(np.linspace(0.0, 1.0, len(selected)))
+    for ax, mode, subtitle in ((axes[0], "qk", "QK norm (focused)"),
+                               (axes[1], "std", r"Standard scaling ($d_k^{-1/p}$)")):
+        for p, col in zip(selected, colors):
+            hists = [r["val_history"] for r in recs
+                     if r["arch"] == "nanogpt" and r["mode"] == mode and r["p"] == p
+                     and not r["diverged"] and not r.get("lr_override", False)]
+            if not hists:
+                continue
+            key = "iter" if "iter" in hists[0][0] else "step"
+            iters = [h[key] for h in hists[0]]
+            if not iters or not all([h[key] for h in hh] == iters for hh in hists):
+                continue
+            mean = np.mean([[h["val_loss"] for h in hh] for hh in hists], axis=0)
+            ax.plot(iters, mean, color=col, linewidth=1.6, label=f"p={plabel(p)}")
+        ax.set_title(subtitle)
+        ax.set_xlabel("Training steps")
+        ax.grid(True, linewidth=0.6, alpha=0.4)
+        ax.legend(fontsize=8)
+    axes[0].set_ylabel("Validation loss")
+    fig.suptitle("Validation curves by p (char, nanoGPT)")
+    fig.tight_layout()
+    save_both(fig, out_dir, "fig_curves_nanogpt_selected")
+    plt.close(fig)
 
 
 def fig_metrics(recs, out_dir):
@@ -539,8 +587,9 @@ if __name__ == "__main__":
     if not recs:
         raise SystemExit(f"no JSON records found in {args.run_dir}")
 
-    for builder in (fig_bestval, fig_fine_zoom, fig_curves, fig_curves_paper,
-                    fig_metrics, fig_dose, fig_lr_stability, fig_scale_trend):
+    for builder in (fig_bestval, fig_references, fig_fine_zoom, fig_curves,
+                    fig_curves_paper, fig_curves_selected, fig_metrics, fig_dose,
+                    fig_lr_stability, fig_scale_trend):
         try:
             builder(recs, args.out_dir)
         except Exception as e:

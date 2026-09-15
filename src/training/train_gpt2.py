@@ -35,7 +35,8 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 import torch.distributed as dist
 
-from src.model.lp_attention import build_attention, lp_normalize, ATTN_IMPL_VERSION, ATTN_INIT_VERSION
+from src.model.lp_attention import (build_attention, lp_normalize, ATTN_IMPL_VERSION,
+                                    ATTN_INIT_VERSION, IKA_IMPL_VERSION)
 
 
 # bf16 autocast is on by default; --fp32 turns it off (and disables TF32) for the
@@ -66,6 +67,10 @@ def record_staleness(rec_path):
         iv = rec.get("init_version", ATTN_INIT_VERSION)
         if iv != ATTN_INIT_VERSION:
             return f"init_version={iv}, expected {ATTN_INIT_VERSION}"
+    if rec.get("mode") == "ika":
+        kv = rec.get("ika_version", 1)
+        if kv != IKA_IMPL_VERSION:
+            return f"ika_version={kv}, expected {IKA_IMPL_VERSION}"
     return None
 
 
@@ -741,19 +746,6 @@ def main():
                 if master:
                     print(f"[ckpt] {tag} step {step+1}/{max_steps}")
 
-    # A finished run drops the resume point; a stopped or killed one keeps it
-    if use_ckpt and not stopped_early:
-        for r in range(world):
-            try:
-                os.remove(resume_path(r))
-            except OSError:
-                pass
-        if master:
-            try:
-                os.remove(ckpt_path)
-            except OSError:
-                pass
-
     # Downstream evals and the run record, rank 0 only, and only when the run
     # actually finished (a walltime stop keeps the checkpoint for the next job)
     if master and not stopped_early:
@@ -779,6 +771,7 @@ def main():
                    fold=args.fold, seed=args.seed, world=world,
                    total_tokens=args.total_tokens, max_steps=max_steps,
                    impl_version=ATTN_IMPL_VERSION, init_version=ATTN_INIT_VERSION,
+                   ika_version=IKA_IMPL_VERSION,
                    best_val_loss=best,
                    attn_entropy=ent_m, attn_logit_gap=gap_m,
                    grad_norm_mean=gn_sum / gn_n if gn_n else float("nan"),
@@ -793,6 +786,21 @@ def main():
             json.dump(rec, f, indent=2)
         os.replace(tmp, rec_path)
         print(f"[done] {tag} best_val={best:.4f} hellaswag={hs} lambada={lb}")
+
+    # A finished run drops the resume point; a stopped or killed one keeps it.
+    # Deliberately after the record, so a job killed during the downstream evals
+    # is recoverable: the next job resumes at max_steps and redoes only the evals
+    if use_ckpt and not stopped_early:
+        for r in range(world):
+            try:
+                os.remove(resume_path(r))
+            except OSError:
+                pass
+        if master:
+            try:
+                os.remove(ckpt_path)
+            except OSError:
+                pass
 
     if ddp:
         dist.destroy_process_group()

@@ -27,6 +27,10 @@ import torch.nn.functional as F
 # by the run cache.
 ATTN_IMPL_VERSION = 1
 
+# The IKA baseline had inverted magnitude sign and a wrong length-scale until
+# v2; its records carry ika_version so only IKA is invalidated by the fix.
+IKA_IMPL_VERSION = 2
+
 INIT_MODE = os.environ.get("LP_INIT_MODE", "dk")
 ATTN_INIT_VERSION = 2 if INIT_MODE == "EqualStart" else 1
 
@@ -184,11 +188,13 @@ class ImplicitKernelAttention(nn.Module):
     """
     Song et al. (2021) Implicit Kernel Attention, Lp magnitude variant.
 
-    Combines RBF similarity on (q, k) with an Lp-norm magnitude penalty.
-    Uses custom logits evaluated in standard (eager) PyTorch.
+    Proposition 1 factorizes the attention weight into an RBF similarity and a
+    magnitude term, alpha_ij ~ exp((-||q-k||^2 + ||q||_p + ||k||_p) / (2 sqrt(d_k))).
+    With p=2 this reduces exactly to the scaled dot-product. Custom logits, so it
+    runs in standard (eager) PyTorch instead of the fused attention kernels.
     """
 
-    def __init__(self, d_model, n_head, p=2.0, dropout=0.0, gamma_init=1.0):
+    def __init__(self, d_model, n_head, p=2.0, dropout=0.0):
         super().__init__()
         assert d_model % n_head == 0
         self.n_head, self.d_k = n_head, d_model // n_head
@@ -197,7 +203,6 @@ class ImplicitKernelAttention(nn.Module):
         self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
         self.proj = nn.Linear(d_model, d_model, bias=False)
         self.drop = nn.Dropout(dropout)
-        self.log_gamma = nn.Parameter(torch.full((n_head,), math.log(gamma_init)))
 
     def forward(self, x):
         B, T, C = x.shape
@@ -206,18 +211,17 @@ class ImplicitKernelAttention(nn.Module):
         q = q.view(B, T, self.n_head, d).transpose(1, 2)
         k = k.view(B, T, self.n_head, d).transpose(1, 2)
         v = v.view(B, T, self.n_head, d).transpose(1, 2)
-        gamma = self.log_gamma.exp().view(1, -1, 1, 1)
 
         # RBF similarity, expanded so the (B, H, T, T) product is built: ||q - k||^2 = |q|^2 - 2 q.k + |k|^2
         q2 = (q * q).sum(-1, keepdim=True)                      # dimension (B, H, T, 1)
         k2 = (k * k).sum(-1, keepdim=True).transpose(-1, -2)    # dimension (B, H, 1, T)
         qk = q @ k.transpose(-1, -2)                            # dimension (B, H, T, T)
-        sim = -gamma * (q2 - 2 * qk + k2)
+        sim = -(q2 - 2 * qk + k2)
 
-        # Lp magnitude term of Song et al., subtracting the vector scales
-        mag_q = q.abs().pow(self.p).sum(-1, keepdim=True).pow(1.0 / self.p)
-        mag_k = k.abs().pow(self.p).sum(-1, keepdim=True).pow(1.0 / self.p).transpose(-1, -2)
-        logits = sim - mag_q - mag_k
+        # Lp magnitude term of Song et al. (the squared norm in Prop. 1, generalized to Lp)
+        mag_q = q.abs().pow(self.p).sum(-1, keepdim=True).pow(2.0 / self.p)
+        mag_k = k.abs().pow(self.p).sum(-1, keepdim=True).pow(2.0 / self.p).transpose(-1, -2)
+        logits = (sim + mag_q + mag_k) / (2.0 * math.sqrt(d))
 
         # Causal mask and softmax. Evaluated eagerly due to custom distance-based logits
         mask = torch.tril(torch.ones(T, T, device=x.device, dtype=torch.bool))
