@@ -28,8 +28,9 @@ import torch.nn.functional as F
 ATTN_IMPL_VERSION = 1
 
 # The IKA baseline had inverted magnitude sign and a wrong length-scale until
-# v2; its records carry ika_version so only IKA is invalidated by the fix.
-IKA_IMPL_VERSION = 2
+# v2 (logits computed in bfloat16 until v3); its records carry ika_version so
+# only IKA is invalidated by these fixes.
+IKA_IMPL_VERSION = 3
 
 INIT_MODE = os.environ.get("LP_INIT_MODE", "dk")
 ATTN_INIT_VERSION = 2 if INIT_MODE == "EqualStart" else 1
@@ -213,21 +214,24 @@ class ImplicitKernelAttention(nn.Module):
         v = v.view(B, T, self.n_head, d).transpose(1, 2)
 
         # RBF similarity, expanded so the (B, H, T, T) product is built: ||q - k||^2 = |q|^2 - 2 q.k + |k|^2
-        q2 = (q * q).sum(-1, keepdim=True)                      # dimension (B, H, T, 1)
-        k2 = (k * k).sum(-1, keepdim=True).transpose(-1, -2)    # dimension (B, H, 1, T)
-        qk = q @ k.transpose(-1, -2)                            # dimension (B, H, T, T)
+        # Done in float32: the expansion cancels O(d_k) terms against each other, and
+        # bfloat16 autocast would round away most of the (much smaller) result
+        qf, kf = q.float(), k.float()
+        q2 = (qf * qf).sum(-1, keepdim=True)                    # dimension (B, H, T, 1)
+        k2 = (kf * kf).sum(-1, keepdim=True).transpose(-1, -2)  # dimension (B, H, 1, T)
+        qk = qf @ kf.transpose(-1, -2)                          # dimension (B, H, T, T)
         sim = -(q2 - 2 * qk + k2)
 
         # Lp magnitude term of Song et al. (the squared norm in Prop. 1, generalized to Lp)
-        mag_q = q.abs().pow(self.p).sum(-1, keepdim=True).pow(2.0 / self.p)
-        mag_k = k.abs().pow(self.p).sum(-1, keepdim=True).pow(2.0 / self.p).transpose(-1, -2)
+        mag_q = qf.abs().pow(self.p).sum(-1, keepdim=True).pow(2.0 / self.p)
+        mag_k = kf.abs().pow(self.p).sum(-1, keepdim=True).pow(2.0 / self.p).transpose(-1, -2)
         logits = (sim + mag_q + mag_k) / (2.0 * math.sqrt(d))
 
-        # Causal mask and softmax. Evaluated eagerly due to custom distance-based logits
+        # Causal mask and softmax, also in float32 for the same reason
         mask = torch.tril(torch.ones(T, T, device=x.device, dtype=torch.bool))
         logits = logits.masked_fill(~mask, float("-inf"))
         att = torch.softmax(logits, dim=-1)
-        y = att @ v
+        y = (att @ v).to(x.dtype)
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         return self.drop(self.proj(y))
 
