@@ -16,6 +16,7 @@ runs_gpt2_old/
 runs_gpt2_pilot*/
 runs_gpt2_EqualStart/
 runs_gpt2_10B*/
+runs_gpt2_655M/
 runs_gpt2_655M_fine/
 runs_EqualStart/
 checkpoints*/
