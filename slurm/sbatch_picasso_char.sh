@@ -6,6 +6,7 @@
 #SBATCH --mem=32gb
 #SBATCH --gres=gpu:1
 #SBATCH --constraint=a100
+#SBATCH --exclude=exa03
 #SBATCH --time=00:20:00
 #SBATCH --error=logs/lp_char.%A_%a.err
 #SBATCH --output=logs/lp_char.%A_%a.out

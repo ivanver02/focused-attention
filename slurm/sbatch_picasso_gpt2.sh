@@ -6,6 +6,7 @@
 #SBATCH --mem=32gb
 #SBATCH --gres=gpu:1
 #SBATCH --constraint=a100
+#SBATCH --exclude=exa03
 #SBATCH --time=02:00:00
 #SBATCH --error=logs/lp_gpt2_%x.%J.err
 #SBATCH --output=logs/lp_gpt2_%x.%J.out
@@ -83,4 +84,10 @@ if [ "${AUTO_REQUEUE:-1}" = "1" ] && [ "$code" -eq 3 ]; then
         --qos="${QOS:-${SLURM_JOB_QOS:-short}}" \
         --gres=gpu:$NGPU --cpus-per-task=$CPUS --mem=$MEM \
         "$WORK/slurm/sbatch_picasso_gpt2.sh"
+    code=0
 fi
+
+if [ "$code" -ne 0 ]; then
+    echo "[error] trainer exited with code $code"
+fi
+exit "$code"
