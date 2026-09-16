@@ -11,7 +11,7 @@
 #SBATCH --output=logs/lp_char.%A_%a.out
 
 set -euo pipefail
-export PATH="$FSCRATCH/conda_envs/lp/bin:$PATH"
+export PATH="${LP_ENV:-$FSCRATCH/conda_envs/lp}/bin:$PATH"
 
 WORK="$FSCRATCH/focused_attention"
 cd "$WORK"

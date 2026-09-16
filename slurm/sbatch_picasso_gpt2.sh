@@ -12,7 +12,7 @@
 
 set -euo pipefail
 export PYTHONUNBUFFERED=1
-export PATH="$FSCRATCH/conda_envs/lp/bin:$PATH"
+export PATH="${LP_ENV:-$FSCRATCH/conda_envs/lp}/bin:$PATH"
 
 WORK="$FSCRATCH/focused_attention"
 cd "$WORK"
