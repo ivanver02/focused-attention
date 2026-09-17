@@ -6,7 +6,7 @@
 #SBATCH --mem=32gb
 #SBATCH --gres=gpu:1
 #SBATCH --constraint=a100
-#SBATCH --exclude=exa03,exa04
+#SBATCH --exclude=exa01,exa03,exa04
 #SBATCH --time=02:00:00
 #SBATCH --error=logs/lp_gpt2_%x.%J.err
 #SBATCH --output=logs/lp_gpt2_%x.%J.out

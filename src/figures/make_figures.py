@@ -113,15 +113,26 @@ def _note(ax, x, y, text, dx, dy, color):
                           alpha=0.85))
 
 
-def fig_bestval(recs, out_dir):
+def fig_bestval(recs, out_dir, drop_outliers=0.25):
+    """One point per (mode, p).
+
+    drop_outliers: a point whose mean sits more than this above the median of
+    all the means stays out of the axes and is reported in the legend instead.
+    std at p=inf at the medium scale explodes and would flatten everything else.
+    """
     d = agg_best(recs)
     for arch in sorted({k[0] for k in d}):
         all_ks = sorted({k[2] for k in d if k[0] == arch})
         if not all_ks:
             continue
+        cutoff = None
+        if drop_outliers is not None:
+            cutoff = np.median([np.mean(v) for k, v in d.items() if k[0] == arch])
+            cutoff += drop_outliers
 
         plt.rcParams.update({"font.size": 11})
         fig, ax = plt.subplots(figsize=(7.2, 4.2))
+        off = []
         
         for mode, marker, ls, col, label in [
                 ("qk", "o", "-", "#1f77b4", "QK norm (focused)"),
@@ -134,6 +145,13 @@ def fig_bestval(recs, out_dir):
             se = np.array([np.std(v, ddof=1) / math.sqrt(len(v)) if len(v) > 1 else 0.0
                            for v in vals])
             xs = np.array([xpos(p, all_ks) for p in ks], dtype=float)
+            if cutoff is not None:
+                keep = m <= cutoff
+                off += [(mode, ks[i], m[i]) for i in np.where(~keep)[0]]
+                ks = [k for i, k in enumerate(ks) if keep[i]]
+                m, se, xs = m[keep], se[keep], xs[keep]
+                if not len(ks):
+                    continue
             _band(ax, xs, m, se, col)
             ax.plot(xs, m, marker=marker, linestyle=ls, color=col, linewidth=1.7,
                     markersize=5.5, markeredgecolor="white", markeredgewidth=0.8,
@@ -188,9 +206,13 @@ def fig_bestval(recs, out_dir):
         ax.set_xlabel("Norm exponent $p$")
         ax.set_ylabel("Best validation loss")
         ax.set_title(f"Best validation loss vs $p$ ({arch})", fontsize=12)
-        ax.legend(fontsize=9, loc="upper center", bbox_to_anchor=(0.5, -0.26),
-                  ncol=2, frameon=False, title=r"Shaded: $\pm$1 SEM across runs",
-                  title_fontsize=8.5)
+        handles, _ = ax.get_legend_handles_labels()
+        for mode, p, val in off:
+            handles.append(plt.Line2D([], [], linestyle="none", color="none",
+                                      label=f"{mode} p={plabel(p)}: {val:.4f}, off scale"))
+        ax.legend(handles=handles, fontsize=9, loc="upper center",
+                  bbox_to_anchor=(0.5, -0.26), ncol=2, frameon=False,
+                  title=r"Shaded: $\pm$1 SEM across runs", title_fontsize=8.5)
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_bestval_{arch}")
         plt.close(fig)

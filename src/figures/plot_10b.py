@@ -40,7 +40,10 @@ def load_10b():
                     r = json.load(open(fp))
                 except (OSError, ValueError):
                     continue
-                if r.get("mode") != mode or float(r.get("p", 0)) != p:
+                rp = float(r.get("p", 0))
+                if rp >= 1e6:
+                    rp = float("inf")
+                if r.get("mode") != mode or rp != p:
                     continue
                 v = r.get("best_val_loss")
                 if v is not None and not r.get("diverged"):
@@ -135,7 +138,10 @@ def _histories():
                     r = json.load(open(fp))
                 except (OSError, ValueError):
                     continue
-                if r.get("mode") != mode or float(r.get("p", 0)) != p:
+                rp = float(r.get("p", 0))
+                if rp >= 1e6:
+                    rp = float("inf")
+                if r.get("mode") != mode or rp != p:
                     continue
                 vh = r.get("val_history") or []
                 if not vh:

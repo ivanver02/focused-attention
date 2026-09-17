@@ -18,6 +18,7 @@ runs_gpt2_EqualStart/
 runs_gpt2_10B*/
 runs_gpt2_655M/
 runs_gpt2_655M_fine/
+runs_gpt2_655M_medium/
 runs_EqualStart/
 checkpoints*/
 logs/
