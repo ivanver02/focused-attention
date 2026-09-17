@@ -8,15 +8,18 @@ import matplotlib.pyplot as plt
 
 
 DIRS = {
-    ("qk", 2.0): ["runs_gpt2_10B_EqualStart"],
+    ("qk", 2.0): ["runs_gpt2_10B_EqualStart", "runs_gpt2_10B_A"],
     ("qk", 3.0): ["runs_gpt2_10B_InitA", "runs_gpt2_10B_stdp3"],
     ("qk", 4.0): ["runs_gpt2_10B_InitA"],
-    ("qk", float("inf")): [],
+    ("qk", float("inf")): ["runs_gpt2_10B_A"],
     ("rmsnorm_qk", 2.0): ["runs_gpt2_10B_rmsnorm"],
-    ("std", 2.0): ["runs_gpt2_10B_EqualStart"],
+    ("std", 2.0): ["runs_gpt2_10B_EqualStart", "runs_gpt2_10B_A"],
     ("std", 2.5): ["runs_gpt2_10B_stdp25"],
     ("std", 3.0): ["runs_gpt2_10B_stdp3"],
 }
+# qk p2 / std p2: the seeds 0-2 live in *_EqualStart (valid, A == B at p=2) and
+# the new seeds in runs_gpt2_10B_A. qk p3/p4 only from InitA: init matters for
+# qk when p != 2.
 # qk p3 10B lives in runs_gpt2_10B_pDose_EqualStart (B) / InitA (A) on the
 # cluster; std p2 at 2e-4 in runs_gpt2_10B_lr2e4_EqualStart. Not in this copy.
 OVERRIDE = {}

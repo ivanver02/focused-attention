@@ -13,6 +13,7 @@ Reads the records produced by train_char.py (char_level) and train_gpt2.py
 
 Usage:
   python -m src.figures.make_figures runs/ figures/
+  (run_dir may be a comma-separated list of directories, e.g. a,b)
 """
 
 import argparse, glob, json, math, os
@@ -25,17 +26,29 @@ from matplotlib.colors import to_rgba
 
 
 def load(run_dir):
-    recs = []
-    for fp in glob.glob(os.path.join(run_dir, "*.json")):
-        with open(fp) as f:
-            recs.append(json.load(f))
+    """Read run records from a directory or a comma-separated list of them.
 
-    # Same normalization as stats_analysis.py: model -> arch, 1e9 -> inf
-    for r in recs:
-        if "arch" not in r and "model" in r:
-            r["arch"] = r["model"]
-        if r["p"] >= 1e6:
-            r["p"] = float("inf")
+    If the same run appears in more than one directory only the first one is
+    kept, so the caller controls precedence by ordering the directories.
+    """
+    recs, seen = [], set()
+    for d in str(run_dir).split(","):
+        for fp in sorted(glob.glob(os.path.join(d, "*.json"))):
+            with open(fp) as f:
+                r = json.load(f)
+
+            # Same normalization as stats_analysis.py: model -> arch, 1e9 -> inf
+            if "arch" not in r and "model" in r:
+                r["arch"] = r["model"]
+            if r["p"] >= 1e6:
+                r["p"] = float("inf")
+
+            key = (r["arch"], r["mode"], r["p"], r.get("fold"), r.get("seed"),
+                   r.get("lr"))
+            if key in seen:
+                continue
+            seen.add(key)
+            recs.append(r)
     return recs
 
 
@@ -125,6 +138,40 @@ def fig_bestval(recs, out_dir):
             ax.plot(xs, m, marker=marker, linestyle=ls, color=col, linewidth=1.7,
                     markersize=5.5, markeredgecolor="white", markeredgewidth=0.8,
                     label=label, zorder=3)
+
+        # Baselines go in as flat reference lines at p=2: they are not an lp
+        # family, so there is no p to sweep. IKA p=2 is the kernel of Song et
+        # al. (p=4 was trained too, but it is part of the table, not the sweep);
+        # older-IKA records are skipped so they cannot corrupt the mean.
+        refs = []
+        ika_v = max((r.get("ika_version", 1) for r in recs if r["mode"] == "ika"),
+                    default=None)
+        ika = [r["best_val_loss"] for r in recs
+               if r["arch"] == arch and r["mode"] == "ika" and not r["diverged"]
+               and math.isfinite(r["best_val_loss"]) and r["p"] == 2.0
+               and r.get("ika_version", 1) == ika_v]
+        if ika:
+            m = float(np.mean(ika))
+            refs.append(m)
+            ax.axhline(m, color="#9467bd", linestyle=":", linewidth=1.4, zorder=2,
+                       label="IKA (Song et al., baseline)")
+            _note(ax, len(all_ks) - 1, m, f"{m:.4f}", -16, 5, "#9467bd")
+
+        # RMSNorm-QK is defined at p=2 only, so it enters as a flat reference
+        rms = [r["best_val_loss"] for r in recs
+               if r["arch"] == arch and r["mode"] == "rmsnorm_qk"
+               and not r["diverged"] and math.isfinite(r["best_val_loss"])]
+        if rms:
+            m = float(np.mean(rms))
+            refs.append(m)
+            ax.axhline(m, color="#555555", linestyle="-.", linewidth=1.2, zorder=2,
+                       label="RMSNorm-QK (reference)")
+            _note(ax, len(all_ks) - 1, m, f"{m:.4f}", -16, 5, "#555555")
+
+        # axhline does not feed the autoscale, so make room for the references
+        if refs:
+            lo, hi = ax.get_ylim()
+            ax.set_ylim(min(lo, min(refs) - 0.02 * (hi - lo)), hi)
 
         # Only the points that carry the story are annotated
         for mode, p, col, dy in (("qk", 1.0, "#1f77b4", 9),
