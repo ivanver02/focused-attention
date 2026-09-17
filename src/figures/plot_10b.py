@@ -89,9 +89,10 @@ def _panel(ax, by_cfg):
                for m in ("qk", "std")]
     handles.append(plt.Line2D([], [], color="tab:green", ls="--"))
     ax.legend(handles, [MODE_LABEL[m] for m in ("qk", "std")] + [MODE_LABEL["rmsnorm_qk"]],
-              fontsize=8, loc="upper left")
+              fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14),
+              ncol=3, frameon=False)
     ax.set_ylabel("Best val loss")
-    ax.set_title(r"GPT-2 small @10B: best validation loss vs $p$")
+    ax.set_title("GPT-2 small, 10B tokens: best validation loss against $p$")
     ax.grid(alpha=0.3)
     return stats
 
@@ -119,7 +120,7 @@ def draw_washout(ax, hist=None):
     ax.axhline(0, color="k", lw=0.8)
     ax.set_xlabel("Training budget (B tokens)")
     ax.set_ylabel(r"best-so-far$(p) - $best-so-far$(p=2)$" + "\n" + r"(positive: $p$ better)")
-    ax.set_title("Early advantage of p>2 washes out with budget")
+    ax.set_title(r"GPT-2 small: advantage of $p>2$ over $p=2$ across budgets")
     ax.legend(fontsize=8)
     ax.grid(alpha=0.3)
 
@@ -180,7 +181,7 @@ def fig_evolution(out_dir):
         ax.grid(alpha=0.3)
     axes[0].set_ylabel("Validation loss")
     axes[0].legend(fontsize=6.5, ncol=2, loc="upper right")
-    fig.suptitle("Validation-curve evolution with p and budget (GPT-2 small)", y=1.02)
+    fig.suptitle("Validation-curve evolution with p and budget, GPT-2 small", y=1.02)
     save(fig, out_dir, "fig_evolution_gpt2-small_10B")
 
 

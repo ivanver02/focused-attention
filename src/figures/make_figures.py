@@ -71,6 +71,35 @@ def save_both(fig, out_dir, basename):
     print(f"wrote {basename}.pdf and {basename}.png")
 
 
+ARCH_LABEL = {
+    "mingpt": "minGPT, character level",
+    "nanogpt": "nanoGPT, character level",
+    "gpt2-small": "GPT-2 small",
+    "gpt2-medium": "GPT-2 medium",
+}
+
+
+def budget_label(recs):
+    """Human label for the training budget of a group of records, empty for
+    the character-level runs, which are not measured in tokens."""
+    toks = {r.get("total_tokens") for r in recs if r.get("total_tokens")}
+    if not toks:
+        return ""
+    t = max(toks)
+    for unit, scale in (("B", 1e9), ("M", 1e6)):
+        v = t / scale
+        if v >= 1:
+            return f"{v:.3g}{unit} tokens"
+    return f"{t / 1e3:.3g}k tokens"
+
+
+def title_for(arch, recs, what=""):
+    label = ARCH_LABEL.get(arch, arch)
+    budget = budget_label(recs)
+    head = f"{label}, {budget}" if budget else label
+    return f"{head}: {what}" if what else head
+
+
 def agg_best(recs):
     """(arch, mode, p) -> list of best finite val losses"""
     d = defaultdict(list)
@@ -205,7 +234,8 @@ def fig_bestval(recs, out_dir, drop_outliers=0.25):
         _style_axis(ax, xrot=30 if len(all_ks) > 8 else 0)
         ax.set_xlabel("Norm exponent $p$")
         ax.set_ylabel("Best validation loss")
-        ax.set_title(f"Best validation loss vs $p$ ({arch})", fontsize=12)
+        ax.set_title(title_for(arch, [r for r in recs if r["arch"] == arch],
+                               "best validation loss against $p$"), fontsize=12)
         handles, _ = ax.get_legend_handles_labels()
         for mode, p, val in off:
             handles.append(plt.Line2D([], [], linestyle="none", color="none",
@@ -448,6 +478,55 @@ def fig_curves_selected(recs, out_dir):
     plt.close(fig)
 
 
+def fig_curves_zoom(recs, out_dir):
+    """Four panels for a selected set of p, one row per family: the whole run on
+    the left, and on the right a zoom on the region where most exponents attain
+    their minimum, which is where their ordering is visible. The maximum-metric
+    run is still descending there and reaches its own minimum later, which the
+    left column shows."""
+    selected = [1.5, 2.0, 2.5, 3.0, 4.0, 8.0, float("inf")]
+    zoom = (1200, 2600, "minimum region")
+    colors = plt.cm.viridis(np.linspace(0.0, 1.0, len(selected)))
+    plt.rcParams.update({"font.size": 10})
+    fig, axes = plt.subplots(2, 2, figsize=(12.0, 7.4))
+    for row, (mode, name) in enumerate((("qk", "Query--key normalization"),
+                                        ("std", "Standard scaling"))):
+        curves = {}
+        for p in selected:
+            hists = [r["val_history"] for r in recs
+                     if r["arch"] == "nanogpt" and r["mode"] == mode
+                     and r["p"] == p and not r["diverged"]
+                     and not r.get("lr_override", False)]
+            if not hists:
+                continue
+            key = "iter" if "iter" in hists[0][0] else "step"
+            iters = [h[key] for h in hists[0]]
+            if not iters or not all([h[key] for h in hh] == iters for hh in hists):
+                continue
+            curves[p] = (np.asarray(iters),
+                         np.mean([[h["val_loss"] for h in hh] for hh in hists],
+                                 axis=0))
+        for col_i, (lo, hi, tag) in enumerate(((None, None, "full training"), zoom)):
+            ax = axes[row][col_i]
+            for p, col in zip(selected, colors):
+                if p not in curves:
+                    continue
+                x, y = curves[p]
+                m = (np.ones_like(x, dtype=bool) if lo is None
+                     else ((x >= lo) & (x <= hi)))
+                ax.plot(x[m], y[m], color=col, linewidth=1.6,
+                        label=f"$p$={plabel(p)}")
+            ax.set_title(f"{name}, {tag}")
+            ax.set_xlabel("Training steps")
+            ax.set_ylabel("Validation loss")
+            ax.grid(True, linewidth=0.6, alpha=0.4)
+            ax.legend(fontsize=7)
+    fig.suptitle("nanoGPT, character level: mean validation loss against training steps")
+    fig.tight_layout()
+    save_both(fig, out_dir, "fig_curves_nanogpt_zoom")
+    plt.close(fig)
+
+
 def fig_metrics(recs, out_dir):
     metrics = defaultdict(lambda: defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))))
@@ -490,6 +569,53 @@ def fig_metrics(recs, out_dir):
         fig.tight_layout()
         save_both(fig, out_dir, f"fig_metrics_{arch}")
         plt.close(fig)
+
+
+def fig_metrics_split(recs, out_dir):
+    """One file per internal quantity, for single-column figures."""
+    metrics = defaultdict(lambda: defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list))))
+
+    for r in recs:
+        if r["diverged"] or r.get("lr_override", False):
+            continue
+        if r["mode"] not in ("qk", "std"):
+            continue
+        for key in ("attn_entropy", "attn_logit_gap", "grad_norm_mean"):
+            v = r.get(key, float("nan"))
+            if math.isfinite(v):
+                metrics[r["arch"]][r["mode"]][key][r["p"]].append(v)
+
+    names = {"attn_entropy": ("Attention entropy (nats)", "entropy"),
+             "attn_logit_gap": ("Logit gap (top1 - top2)", "gap"),
+             "grad_norm_mean": ("Gradient norm (before clipping)", "grad")}
+    for arch, bymode in metrics.items():
+        for key, (ylabel, short) in names.items():
+            all_ps = sorted({p for mode in bymode for p in bymode[mode][key]})
+            if not all_ps:
+                continue
+            fig, ax = plt.subplots(figsize=(5.9, 3.7))
+            ax.set_title(title_for(arch, [r for r in recs if r["arch"] == arch]),
+                         fontsize=11)
+            for mode, style, col in [("qk", "o-", "#1f77b4"),
+                                     ("std", "s--", "#ff7f0e")]:
+                byp = bymode[mode][key]
+                ps = sort_ps(list(byp))
+                if not ps:
+                    continue
+                vals = [np.mean(byp[p]) for p in ps]
+                ax.plot([xpos(p, all_ps) for p in ps], vals, style, color=col,
+                        label="QK norm" if mode == "qk" else "Standard")
+            ax.set_xticks(range(len(all_ps)))
+            ax.set_xticklabels([plabel(p) for p in all_ps],
+                               rotation=35 if len(all_ps) > 8 else 0)
+            ax.set_xlabel("$p$")
+            ax.set_ylabel(ylabel)
+            ax.grid(True, linewidth=0.6, alpha=0.4)
+            ax.legend(fontsize=8)
+            fig.tight_layout()
+            save_both(fig, out_dir, f"fig_metrics_{arch}_{short}")
+            plt.close(fig)
 
 
 def fig_dose(recs, out_dir):
@@ -657,7 +783,8 @@ if __name__ == "__main__":
         raise SystemExit(f"no JSON records found in {args.run_dir}")
 
     for builder in (fig_bestval, fig_references, fig_fine_zoom, fig_curves,
-                    fig_curves_paper, fig_curves_selected, fig_metrics, fig_dose,
+                    fig_curves_paper, fig_curves_selected, fig_curves_zoom,
+                    fig_metrics, fig_metrics_split, fig_dose,
                     fig_lr_stability, fig_scale_trend):
         try:
             builder(recs, args.out_dir)
