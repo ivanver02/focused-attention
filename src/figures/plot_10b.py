@@ -67,30 +67,38 @@ def _panel(ax, by_cfg):
     for (mode, p), rows in by_cfg.items():
         vals = np.array([v for v, _ in rows])
         stats[(mode, p)] = (vals.mean(), vals.std(ddof=1) / math.sqrt(len(vals)), len(vals))
-    xs, ticks = [], []
-    x = 0
+    # The exponent itself is the horizontal axis, so the same p sits at the same
+    # position in the two families and they can be compared directly. The
+    # exponents take equally spaced slots, as in the other best-validation
+    # figures, so the labels keep a regular rhythm even though the sequence is
+    # not uniformly spaced and ends at the maximum-metric limit. Both families
+    # are drawn on the slot of their exponent, without offset, so every marker
+    # falls on its vertical line; colour and marker shape tell them apart.
+    ks = sorted({p for (_, p) in stats})
+    slot = {p: i for i, p in enumerate(ks)}
+
     for mode in ("std", "qk"):
-        ps = sorted(p for (m, p) in stats if m == mode)
-        for p in ps:
-            mean, sem, n = stats[(mode, p)]
-            xs.append(x); ticks.append(_plabel(p))
-            c = COLOR[mode]
-            ax.errorbar(x, mean, yerr=sem, marker=MARKER[mode], color=c,
+        for p in sorted(p for (m, p) in stats if m == mode):
+            mean, sem, _ = stats[(mode, p)]
+            x = slot[p]
+            ax.errorbar(x, mean, yerr=sem, marker=MARKER[mode], color=COLOR[mode],
                         markersize=7, capsize=3, label=None)
-            ax.scatter([x], [mean], color=c, s=22, zorder=5)
-            x += 1
+            ax.scatter([x], [mean], color=COLOR[mode], s=22, zorder=5)
     # reference at its own x-position is drawn as a horizontal band
     rmean, rsem, _ = stats[("rmsnorm_qk", 2.0)]
     ax.axhspan(rmean - rsem, rmean + rsem, color="tab:green", alpha=0.15, lw=0)
     ax.axhline(rmean, color="tab:green", ls="--", lw=1.2, alpha=0.9,
                label=MODE_LABEL["rmsnorm_qk"] + f" ({rmean:.4f})")
-    ax.set_xticks(xs); ax.set_xticklabels(ticks)
+    ax.set_xticks(range(len(ks)))
+    ax.set_xticklabels([_plabel(p) for p in ks])
+    ax.set_xlim(-0.4, len(ks) - 0.6)
     handles = [plt.Line2D([], [], color=COLOR[m], marker=MARKER[m], ls="", markersize=7)
                for m in ("qk", "std")]
     handles.append(plt.Line2D([], [], color="tab:green", ls="--"))
     ax.legend(handles, [MODE_LABEL[m] for m in ("qk", "std")] + [MODE_LABEL["rmsnorm_qk"]],
               fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14),
               ncol=3, frameon=False)
+    ax.set_xlabel(r"Norm exponent $p$")
     ax.set_ylabel("Best val loss")
     ax.set_title("GPT-2 small, 10B tokens: best validation loss against $p$")
     ax.grid(alpha=0.3)
