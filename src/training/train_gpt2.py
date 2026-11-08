@@ -16,7 +16,7 @@ the last save instead of restarting.
 
 Data: a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
 containing "train"/"val" (Karpathy build-nanogpt format). Pre-tokenized
-edu_fineweb10B shards can be used directly or generated with fineweb.py.
+edu_fineweb10B shards can be used directly or generated with prepare_fineweb.py.
 
   torchrun --standalone --nproc_per_node=8 -m src.training.train_gpt2 \
       --model gpt2-small --mode qk --p 4 --fold 0 --seed 0 \
@@ -49,10 +49,8 @@ def record_staleness(rec_path):
     """
     Reason string when a stored record must not be reused, else None
 
-    Records written before the versioning existed carry no impl_version and are
-    treated as current; known-bad records were archived manually when the
-    RMSNorm gain was fixed. A record from an older implementation is archived
-    instead of deleted, so its data is preserved but it never blocks a rerun.
+    A record without impl_version is taken as current. A record from an older
+    implementation is archived instead of deleted, so it never blocks a rerun.
     """
     try:
         with open(rec_path) as f:
@@ -232,23 +230,7 @@ class GPT(nn.Module):
                 x = blk(x)
                 continue
 
-            z = blk.ln_1(x)
-            B, Tt, C = z.shape
-            q, k, _ = a.qkv(z).split(C, dim=2)
-            q = q.view(B, Tt, a.n_head, a.d_k).transpose(1, 2)
-            k = k.view(B, Tt, a.n_head, a.d_k).transpose(1, 2)
-
-            if a.family == "qk":
-                q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
-                k = lp_normalize(k, a.p)
-                logits = q @ k.transpose(-1, -2)
-            elif a.family == "rmsnorm_qk":
-                q = a._norm(q) * a.g_q * a.alpha().view(1, a.n_head, 1, 1)
-                k = a._norm(k) * a.g_k
-                logits = q @ k.transpose(-1, -2)
-            else:
-                logits = (q @ k.transpose(-1, -2)) * a._std_scale
-
+            logits = self.block_logits(a, blk.ln_1(x))
             logits = logits.masked_fill(~mask, float("-inf"))
             att = torch.softmax(logits, dim=-1)
             ent = -(att * torch.log(att.clamp_min(1e-12))).sum(-1)
@@ -265,6 +247,67 @@ class GPT(nn.Module):
         self.train(was_training)
         return (float(np.mean(ents)) if ents else float("nan"),
                 float(np.mean(gaps)) if gaps else float("nan"))
+
+    @staticmethod
+    def block_logits(a, z):
+        """
+        Attention logits of one block as its family computes them, rebuilt off
+        the Flash path from the normalized block input z
+        """
+        B, T, C = z.shape
+        q, k, _ = a.qkv(z).split(C, dim=2)
+        q = q.view(B, T, a.n_head, a.d_k).transpose(1, 2)
+        k = k.view(B, T, a.n_head, a.d_k).transpose(1, 2)
+
+        if a.family == "qk":
+            q = lp_normalize(q, a.p) * a.alpha().view(1, a.n_head, 1, 1)
+            k = lp_normalize(k, a.p)
+            return q @ k.transpose(-1, -2)
+        if a.family == "rmsnorm_qk":
+            q = a._norm(q) * a.g_q * a.alpha().view(1, a.n_head, 1, 1)
+            k = a._norm(k) * a.g_k
+            return q @ k.transpose(-1, -2)
+        return (q @ k.transpose(-1, -2)) * a._std_scale
+
+    @torch.no_grad()
+    def logit_probe(self, idx):
+        """
+        Largest absolute attention logit of each layer on a fixed batch, for
+        the logit-growth curves along training
+
+        For query-key normalization it also returns the largest gain of each
+        layer and the bound it sets on the logits, alpha * max(1, d_k^(1-2/p)),
+        so the curves can be read against the bound of the theory section.
+        Like attention_metrics it runs eager and never touches optimization.
+        """
+        was_training = self.training
+        self.eval()
+        T = idx.size(1)
+        pos = torch.arange(T, device=idx.device)
+        x = self.transformer.wte(idx) + self.transformer.wpe(pos)[None]
+        mask = torch.tril(torch.ones(T, T, device=idx.device, dtype=torch.bool))
+        max_logit, max_alpha, logit_bound = [], [], []
+
+        for blk in self.transformer.h:
+            a = blk.attn
+            if getattr(a, "family", None) not in ("qk", "std", "rmsnorm_qk"):
+                x = blk(x)
+                continue
+
+            # Masked entries are set to zero, so they never win the maximum
+            logits = self.block_logits(a, blk.ln_1(x)).float()
+            max_logit.append(logits.masked_fill(~mask, 0.0).abs().amax().item())
+
+            # Only the single-gain family has the bound of the theory section
+            if a.family == "qk":
+                alpha = a.alpha().max().item()
+                max_alpha.append(alpha)
+                logit_bound.append(alpha * max(1.0, a.d_k ** (1.0 - 2.0 / a.p)))
+
+            x = blk(x)
+
+        self.train(was_training)
+        return dict(max_logit=max_logit, max_alpha=max_alpha, logit_bound=logit_bound)
 
     def configure_optimizer(self, lr, weight_decay, betas, device):
         """
@@ -354,10 +397,11 @@ def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
     Length-normalized 4-way accuracy, the standard HellaSwag metric
 
     enc is the GPT-2 BPE encoder from tiktoken, limit caps the examples for
-    quick iterations. Reads the HellaSwag validation jsonl, downloaded once on the login node:
+    quick iterations. Reads the HellaSwag validation jsonl, downloaded beforehand from
     https://raw.githubusercontent.com/rowanz/hellaswag/master/data/hellaswag_val.jsonl
 
-    Returns None when the file or the tokenizer is unavailable, so training still completes without the eval.
+    Returns None when the file or the tokenizer is unavailable, and training
+    still finishes without the eval.
     """
     if not os.path.exists(jsonl_path) or enc is None:
         return None
@@ -509,6 +553,12 @@ def main():
                     help="torch.compile the fused families, ika stays eager")
     ap.add_argument("--fp32", action="store_true",
                     help="disable bf16 autocast and TF32 (full-precision ablation)")
+    ap.add_argument("--stop_step", type=int, default=0,
+                    help="stop at this step without changing the schedule of the full "
+                         "budget, 0 trains the whole budget")
+    ap.add_argument("--probe_logits", action="store_true",
+                    help="record the largest attention logit of each layer at every "
+                         "validation, and the gain and logit bound of the qk family")
 
     # Downstream evals, where a limit of 0 runs the full set
     ap.add_argument("--hellaswag", default="",
@@ -522,10 +572,9 @@ def main():
     args = ap.parse_args()
     tag = f"{args.model}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
 
-    # A record that exists means this run is already done, provided it comes
-    # from the current attention implementation. Every rank reads the same
-    # record (they share the filesystem) and all decide together: current
-    # records skip, stale ones are archived by rank 0 and the run is redone.
+    # An existing record from the current implementation means the run is done.
+    # All ranks read the same record and decide together, and rank 0 archives an
+    # older one before the run is trained again
     rec_path = os.path.join(args.out, tag + ".json")
     rank_env = int(os.environ.get("RANK", "0"))
     if os.path.exists(rec_path):
@@ -571,6 +620,9 @@ def main():
     grad_accum = args.eff_batch_tokens // tokens_per_microstep
     max_steps = int(args.total_tokens // args.eff_batch_tokens)
 
+    # The learning rate still follows the full budget, the run just ends earlier
+    last_step = min(max_steps, args.stop_step) if args.stop_step > 0 else max_steps
+
     if master:
         print(f"model={args.model} mode={args.mode} p={args.p} world={world} "
               f"grad_accum={grad_accum} max_steps={max_steps} "
@@ -580,6 +632,13 @@ def main():
                                rank, world, k=args.k, fold=args.fold)
     val_loader = ShardLoader(args.data, "val", args.micro_batch, args.block_size,
                              rank, world, k=1)
+
+    # The probe uses one fixed validation batch from its own loader, so the
+    # validation of the run does not change
+    probe_x = None
+    if args.probe_logits and master:
+        probe_x, _ = ShardLoader(args.data, "val", 2, args.block_size, 0, 1, k=1).next_batch()
+        probe_x = probe_x.to(device)
 
     model = GPT(cfg).to(device)
     raw_model = model
@@ -636,6 +695,9 @@ def main():
     val_hist, diverged, stopped_early = [], False, False
     gn_sum, gn_n = 0.0, 0
 
+    # Gradient norm between two validations, so the record keeps its curve
+    gn_win_sum, gn_win_n, gn_win_max = 0.0, 0, 0.0
+
     def bcast(value):
         if not ddp:
             return value
@@ -650,6 +712,7 @@ def main():
                 config=ckpt_cfg, data_dir=args.data, step=step,
                 model=state_model.state_dict(), optimizer=opt.state_dict(),
                 val_hist=val_hist, gn_sum=gn_sum, gn_n=gn_n,
+                gn_win=(gn_win_sum, gn_win_n, gn_win_max),
                 elapsed_s=time.time() - t_start))
         save_checkpoint(resume_path(rank), dict(
             ckpt_version=CKPT_VERSION, impl_version=ATTN_IMPL_VERSION,
@@ -681,6 +744,7 @@ def main():
         start_step = ck["step"]
         val_hist = ck["val_hist"]
         gn_sum, gn_n = ck["gn_sum"], ck["gn_n"]
+        gn_win_sum, gn_win_n, gn_win_max = ck.get("gn_win", (0.0, 0, 0.0))
         elapsed_prev = ck.get("elapsed_s", 0.0)
         torch.set_rng_state(rs["rng_torch"])
         np.random.set_state(rs["rng_numpy"])
@@ -692,7 +756,7 @@ def main():
 
     t_start = time.time() - elapsed_prev
     last_ckpt = time.time()
-    for step in range(start_step, max_steps):
+    for step in range(start_step, last_step):
         opt.zero_grad(set_to_none=True)
         loss_acc = 0.0
 
@@ -717,23 +781,35 @@ def main():
         if torch.isfinite(norm):
             gn_sum += float(norm)
             gn_n += 1
+            gn_win_sum += float(norm)
+            gn_win_n += 1
+            gn_win_max = max(gn_win_max, float(norm))
 
         for g in opt.param_groups:
             g["lr"] = get_lr(step, args.max_lr, args.min_lr, args.warmup, max_steps)
         opt.step()
 
-        if (step + 1) % args.val_every == 0 or step == max_steps - 1:
+        if (step + 1) % args.val_every == 0 or step == last_step - 1:
             vl = validate()
             if master:
                 dt = time.time() - t_start
                 tok_s = (step + 1) * args.eff_batch_tokens / dt
-                val_hist.append({"step": step + 1, "val_loss": vl})
+                entry = {"step": step + 1, "val_loss": vl,
+                         "grad_norm": gn_win_sum / gn_win_n if gn_win_n else float("nan"),
+                         "grad_norm_max": gn_win_max}
+
+                # Probe in full precision, outside autocast, to compare with the bound
+                if probe_x is not None:
+                    entry.update(raw_model.logit_probe(probe_x))
+
+                val_hist.append(entry)
                 print(f"step {step+1}/{max_steps} val {vl:.4f} "
                       f"gradnorm {norm:.2f} {tok_s:,.0f} tok/s")
+            gn_win_sum, gn_win_n, gn_win_max = 0.0, 0, 0.0
 
         if use_ckpt:
             stop = bcast(time.time() >= deadline) if deadline is not None else False
-            if stop and (step + 1) < max_steps:
+            if stop and (step + 1) < last_step:
                 stopped_early = True
                 save_all(step + 1)
                 if master:
@@ -770,6 +846,7 @@ def main():
         rec = dict(script="train_gpt2", model=args.model, mode=args.mode, p=args.p,
                    fold=args.fold, seed=args.seed, world=world,
                    total_tokens=args.total_tokens, max_steps=max_steps,
+                   stop_step=last_step,
                    impl_version=ATTN_IMPL_VERSION, init_version=ATTN_INIT_VERSION,
                    ika_version=IKA_IMPL_VERSION,
                    best_val_loss=best,

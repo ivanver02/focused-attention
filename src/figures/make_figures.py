@@ -160,9 +160,7 @@ def _style_axis(ax, xrot=0):
 def _band(ax, xs, mean, err, color):
     """Mean +/- one standard error as a light band instead of error bars.
 
-    The fill carries a slightly darker edge so a band that is only a couple of
-    pixels tall (the GPT-2 standard-scaling SEM is ~0.002) still reads as a
-    shaded region rather than vanishing behind the mean line.
+    The darker edge keeps very thin bands visible behind the mean line.
     """
     ax.fill_between(xs, mean - err, mean + err, facecolor=to_rgba(color, 0.22),
                     edgecolor=to_rgba(color, 0.55), linewidth=0.8, zorder=1)
@@ -226,11 +224,9 @@ def fig_bestval(recs, out_dir, drop_outliers=0.25, metric="raw"):
 
         fam_lo, fam_hi = ax.get_ylim()
 
-        # Baselines go in as flat reference lines at p=2: they are not an lp
-        # family, so there is no p to sweep. IKA p=2 is the kernel of Song et
-        # al.; older-IKA records are skipped so they cannot corrupt the mean.
-        # RMSNorm-QK is defined at p=2 only. A reference outside the range of
-        # the families is not drawn, its value goes to the legend instead.
+        # RMSNorm-QK and IKA are drawn as flat lines at p=2, since they have no
+        # exponent to sweep. Only the latest IKA version enters the mean, and a
+        # reference outside the range of the families goes to the legend instead
         ika_v = max((r.get("ika_version", 1) for r in recs if r["mode"] == "ika"),
                     default=None)
         for mode, color, ls, label in [

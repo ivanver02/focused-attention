@@ -33,10 +33,8 @@ def record_staleness(rec_path):
     """
     Reason string when a stored record must not be reused, else None
 
-    Records written before the versioning existed carry no impl_version and are
-    treated as current; known-bad records were archived manually when the
-    RMSNorm gain was fixed. A record from an older implementation is archived
-    instead of deleted, so its data is preserved but it never blocks a rerun.
+    A record without impl_version is taken as current. A record from an older
+    implementation is archived instead of deleted, so it never blocks a rerun.
     """
     try:
         with open(rec_path) as f:
@@ -222,7 +220,7 @@ def attention_metrics(model, data, cfg, device, gen):
     return float(np.mean(ents)), float(np.mean(gaps))
 
 
-# Char-level architectures, matching the experiments of the manuscript
+# Character-level architectures
 ARCHES = {
     "mingpt":  dict(n_layer=6, n_head=6, d_model=192, block_size=128,
                     batch_size=64, lr=3e-4, iters=4000, warmup=0,
@@ -287,9 +285,8 @@ def main():
     if args.lr is not None:
         tag += f"_lr{args.lr:g}"
 
-    # A record that exists means this run is already done, provided it comes
-    # from the current attention implementation. Stale records are archived and
-    # retrained, so fixing the code never leaves an invalid result in place.
+    # An existing record from the current implementation means the run is done.
+    # Older records are archived and the run is trained again
     rec_path = os.path.join(args.out, tag + ".json")
     if os.path.exists(rec_path):
         reason = record_staleness(rec_path)
@@ -341,8 +338,7 @@ def main():
         opt.zero_grad(set_to_none=True)
         loss.backward()
 
-        # Gradient norm before clipping, averaged per eval interval. This is
-        # the measured gradient evidence the theory section reports
+        # Gradient norm before clipping, averaged over each eval interval
         gn = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
         if math.isfinite(gn):
             gn_sum += gn

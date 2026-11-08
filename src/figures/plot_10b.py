@@ -27,6 +27,12 @@ DIRS_MEDIUM = {
     ("std", 2.0): ["runs_gpt2_10B_medium"],
     ("std", 3.0): ["runs_gpt2_10B_medium"],
 }
+# Records of the separate 655M-token campaign, used as reference points in the
+# gap figure. They are the runs behind the 655M table of the paper
+DIRS_655M = {
+    "gpt2-small": ["old_results/runs_gpt2_655M"],
+    "gpt2-medium": ["runs_gpt2_655M_medium"],
+}
 # qk p2 / std p2: the seeds 0-2 live in *_EqualStart (valid, A == B at p=2) and
 # the new seeds in runs_gpt2_10B_A. qk p3/p4 only from InitA: init matters for
 # qk when p != 2.
@@ -113,13 +119,8 @@ def _panel(ax, by_cfg, title="GPT-2 small, 10B tokens: best validation loss agai
         vals = np.array([v for v, _ in rows])
         sem = vals.std(ddof=1) / math.sqrt(len(vals)) if len(vals) > 1 else 0.0
         stats[(mode, p)] = (vals.mean(), sem, len(vals))
-    # The exponent itself is the horizontal axis, so the same p sits at the same
-    # position in the two families and they can be compared directly. The
-    # exponents take equally spaced slots, as in the other best-validation
-    # figures, so the labels keep a regular rhythm even though the sequence is
-    # not uniformly spaced and ends at the maximum-metric limit. Both families
-    # are drawn on the slot of their exponent, without offset, so every marker
-    # falls on its vertical line; colour and marker shape tell them apart.
+    # One equally spaced slot per exponent, shared by the two families, so the
+    # same p is compared at the same position. Colour and marker tell them apart
     ks = sorted({p for (_, p) in stats})
     slot = {p: i for i, p in enumerate(ks)}
 
@@ -249,6 +250,99 @@ def _mean_curve(runs):
     return xs, ys
 
 
+def _seed_histories(dirs_map, mode, p):
+    """seed -> (tokens_B, val_loss) for one configuration, without duplicates"""
+    out = {}
+    for d in dirs_map[(mode, p)]:
+        for fp in glob.glob(os.path.join(d, "*.json")):
+            r = json.load(open(fp))
+            rp = float(r.get("p", 0))
+            if rp >= 1e6:
+                rp = float("inf")
+            if r.get("mode") != mode or rp != p or r.get("diverged"):
+                continue
+
+            # A seed found in two folders would be counted twice in the mean
+            if r["seed"] in out:
+                raise ValueError(f"seed {r['seed']} of {mode} p={p} appears twice, in {d}")
+            vh = r["val_history"]
+            tokens_per_step = r["total_tokens"] / r["max_steps"]
+            out[r["seed"]] = (np.array([h["step"] * tokens_per_step / 1e9 for h in vh]),
+                              np.array([h["val_loss"] for h in vh]))
+    return out
+
+
+def _smoothed_best_so_far(losses):
+    """The metric of the tables, recomputed on the curve cut at every evaluation"""
+    return np.array([_rolling_median(losses[:i + 1]).min() for i in range(len(losses))])
+
+
+def _gap_along_training(dirs_map):
+    """Paired gap std p2 minus qk p2 at every evaluation, mean and standard error over seeds"""
+    qk = _seed_histories(dirs_map, "qk", 2.0)
+    std = _seed_histories(dirs_map, "std", 2.0)
+    seeds = sorted(set(qk) & set(std))
+
+    # Both families evaluate at the same steps, so the curves pair point by point
+    n_evals = min(min(len(qk[s][1]), len(std[s][1])) for s in seeds)
+    tokens = qk[seeds[0]][0][:n_evals]
+    gaps = np.array([_smoothed_best_so_far(std[s][1])[:n_evals]
+                     - _smoothed_best_so_far(qk[s][1])[:n_evals] for s in seeds])
+
+    sem = gaps.std(axis=0, ddof=1) / math.sqrt(len(seeds))
+    return tokens, gaps.mean(axis=0), sem, seeds
+
+
+def _gap_655m(model):
+    """Gap between the table means of std p2 and qk p2 in the 655M-token campaign"""
+    means = {}
+    for mode in ("qk", "std"):
+        dirs_map = {(mode, 2.0): DIRS_655M[model]}
+        runs = [r for r in _seed_histories(dirs_map, mode, 2.0).values()]
+        means[mode] = np.mean([_rolling_median(losses).min() for _, losses in runs])
+    return means["std"] - means["qk"]
+
+
+def fig_gap_budget(out_dir):
+    """Advantage of query-key normalization over standard attention, both at
+    p=2, along the ten-billion-token runs of the two model sizes"""
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    sizes = [("gpt2-small", "GPT-2 small", DIRS, "tab:blue"),
+             ("gpt2-medium", "GPT-2 medium", DIRS_MEDIUM, "tab:purple")]
+
+    for model, label, dirs_map, color in sizes:
+        tokens, gap, sem, seeds = _gap_along_training(dirs_map)
+        print(f"{label}: paired gap over seeds {seeds}, "
+              f"{gap[np.searchsorted(tokens, 0.655)]:.4f} at 0.655B, "
+              f"{gap[np.searchsorted(tokens, 2.0)]:.4f} at 2B, "
+              f"{gap[np.searchsorted(tokens, 5.0)]:.4f} at 5B, {gap[-1]:.4f} at the end")
+
+        # Mean curve with one standard error, and the separate short-budget runs
+        ax.plot(tokens, gap, color=color, lw=1.6, label=f"{label}, {len(seeds)} seeds")
+        ax.fill_between(tokens, gap - sem, gap + sem, color=color, alpha=0.2, lw=0)
+        short_gap = _gap_655m(model)
+        print(f"{label}: gap of the separate 655M-token runs {short_gap:.4f}")
+        ax.plot([0.655], [short_gap], marker="D", ls="", color=color, mfc="white", mew=1.5,
+                markersize=7)
+
+    # One legend entry explains the hollow markers of both sizes
+    ax.plot([], [], marker="D", ls="", color="gray", mfc="white", mew=1.5,
+            label="Separate 655M-token runs")
+    # Log axis from 0.3B, which leaves out the first steps of training
+    ax.set_xscale("log")
+    ax.set_xlim(0.3, 10.5)
+    ax.set_xticks([0.655, 1, 2, 5, 10])
+    ax.set_xticklabels(["0.655", "1", "2", "5", "10"])
+    ax.minorticks_off()
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("Training tokens (B, log scale)")
+    ax.set_ylabel("Standard minus normalized loss at $p=2$\n(positive: normalization better)")
+    ax.set_title("Gap between the families along training")
+    ax.legend(fontsize=8, loc="lower right")
+    ax.grid(alpha=0.3)
+    save(fig, out_dir, "fig_gap_budget")
+
+
 def save(fig, out_dir, base):
     for ext in (".pdf", ".png"):
         fp = os.path.join(out_dir, f"{base}{ext}")
@@ -278,6 +372,7 @@ def main():
     draw_washout(ax2)
     save(fig2, args.out_dir, "fig_washout_gpt2-small")
     fig_bestval_medium(args.out_dir, metric="smoothed")
+    fig_gap_budget(args.out_dir)
     if not args.skip_evolution:
         fig_evolution(args.out_dir)
 

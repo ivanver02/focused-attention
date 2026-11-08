@@ -44,6 +44,11 @@ LAMBADA_ARGS=""
 FP32_ARGS=""
 [ "$FP32" = "1" ] && FP32_ARGS="--fp32"
 
+# Logit monitoring runs stop early on the schedule of the full budget
+PROBE_ARGS=""
+[ "${PROBE:-0}" = "1" ] && PROBE_ARGS="--probe_logits"
+[ -n "${STOP_STEP:-}" ] && PROBE_ARGS="$PROBE_ARGS --stop_step $STOP_STEP"
+
 if [ "$NGPU" -gt 1 ]; then
     LAUNCH="torchrun --standalone --nproc_per_node=$NGPU"
 else
@@ -60,7 +65,7 @@ if $LAUNCH -m src.training.train_gpt2 \
     --total_tokens "$TOTAL_TOKENS" --micro_batch "$MICRO" \
     --max_lr "$MAX_LR" --min_lr "$MIN_LR" \
     --val_every "${VAL_EVERY:-200}" --val_steps "${VAL_STEPS:-20}" \
-    --compile $FP32_ARGS \
+    --compile $FP32_ARGS $PROBE_ARGS \
     --out "$WORK/runs_gpt2${SUFFIX}" --ckpt_dir "$WORK/checkpoints${SUFFIX}"
 then
     code=0

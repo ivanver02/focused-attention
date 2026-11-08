@@ -3,7 +3,7 @@ Copy the raw Slurm logs of the selected live runs (whole requeue chain) into a
 directory, so a divergence is preserved even if the jobs are cancelled later.
 
     python -m src.tools.collect_divergence logs_divergence/lr2e4 --mode std --p 8 1e9
-    python -m src.tools.collect_divergence logs_divergence/x --jobs 2306231 2306232
+    python -m src.tools.collect_divergence logs_divergence/x --jobs <jobid> <jobid>
 
 Then, with the jobs already safe:
 

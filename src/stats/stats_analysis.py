@@ -57,8 +57,8 @@ def cohens_dz(diff):
 
 
 def analyze(recs):
-    # One family of comparisons per (arch, mode), 
-    # with every p tested against the shared p=2 runs
+    # One family of comparisons per (arch, mode), with every p tested against
+    # the shared p=2 runs
     archs = sorted({r["arch"] for r in recs})
     for arch in archs:
         for mode in ["std", "qk", "rmsnorm_qk"]:
@@ -71,8 +71,8 @@ def analyze(recs):
                     continue
                 diff = b - a  # If it is positive, p improves over p=2
 
-                # Wilcoxon as the nonparametric test, paired t as a cross-check, 
-                # plus a one-sided sign test on how many units improve
+                # Wilcoxon as the nonparametric test, paired t as a cross-check
+                # and a one-sided sign test on how many units improve
                 try:
                     w_stat, w_p = stats.wilcoxon(a, b)
 

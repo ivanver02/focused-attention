@@ -21,15 +21,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-# Bump this whenever the attention math changes. Run records store the version
-# they were produced with, and the trainers archive (never delete) a record
-# whose version is older before retraining it, so a code fix cannot be masked
-# by the run cache.
+# Version of the attention code, stored in every run record. The trainers
+# archive and retrain a record written with an older version
 ATTN_IMPL_VERSION = 1
 
-# The IKA baseline had inverted magnitude sign and a wrong length-scale until
-# v2 (logits computed in bfloat16 until v3); its records carry ika_version so
-# only IKA is invalidated by these fixes.
+# The IKA baseline has its own version, so changing it only affects IKA records
 IKA_IMPL_VERSION = 3
 
 INIT_MODE = os.environ.get("LP_INIT_MODE", "dk")
@@ -71,8 +67,8 @@ class LpCausalSelfAttention(nn.Module):
     d_model: embedding dimension
     n_head: number of heads, d_model must be divisible by it
     p: the Lp exponent, float('inf') for the max metric
-    mode: "qk" runs focused attention, which is Lp-QKNorm, the proposal, "std" runs
-        the generalized standard scaling d_k^{-1/p}
+    mode: "qk" for Lp query-key normalization, "std" for the generalized
+        standard scaling d_k^{-1/p}
     dropout: attention and residual dropout
     learnable_alpha: whether the per-head gain is trained, qk mode only
     alpha_init: initial value of the softplus gain

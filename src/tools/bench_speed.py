@@ -88,7 +88,7 @@ if __name__ == "__main__":
                        device=torch.cuda.get_device_name(0) if device == "cuda" else "cpu",
                        results=rows), f, indent=2)
 
-    # Markdown table, ready to paste into the manuscript draft
+    # Summary as a Markdown table
     print(f"\n| {'mode':>10} | {'p':>4} | {'ms/iter':>8} | {'tokens/s':>12} |")
     print(f"|{'-' * 12}|{'-' * 6}|{'-' * 10}|{'-' * 14}|")
     
