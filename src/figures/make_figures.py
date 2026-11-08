@@ -100,7 +100,37 @@ def title_for(arch, recs, what=""):
     return f"{head}: {what}" if what else head
 
 
-def agg_best(recs):
+def _rolling_median(y, window=11):
+    y = np.asarray(y, dtype=float)
+    n = y.size
+    if n == 0:
+        return y
+    if window % 2 == 0:
+        window += 1
+    if n < window:
+        window = n if n % 2 == 1 else n - 1
+    half = window // 2
+    if half == 0:
+        return y
+    pad = np.pad(y, half, mode="edge")
+    return np.array([np.median(pad[i:i + window]) for i in range(n)])
+
+
+def metric_of(r, metric="raw", window=11):
+    """Loss of a record under the raw or the smoothed metric.
+
+    raw is the best validation checkpoint, smoothed is the minimum of a moving
+    median of the validation curve, which ignores single-point spikes.
+    """
+    if metric == "raw":
+        return r.get("best_val_loss")
+    vh = r.get("val_history") or []
+    if not vh:
+        return None
+    return float(_rolling_median([h["val_loss"] for h in vh], window).min())
+
+
+def agg_best(recs, metric="raw"):
     """(arch, mode, p) -> list of best finite val losses"""
     d = defaultdict(list)
     for r in recs:
@@ -108,7 +138,10 @@ def agg_best(recs):
             continue
         if r["mode"] not in ("qk", "std", "rmsnorm_qk"):
             continue
-        d[(r["arch"], r["mode"], r["p"])].append(r["best_val_loss"])
+        v = metric_of(r, metric)
+        if v is None or not math.isfinite(v):
+            continue
+        d[(r["arch"], r["mode"], r["p"])].append(v)
     return d
 
 
@@ -142,14 +175,19 @@ def _note(ax, x, y, text, dx, dy, color):
                           alpha=0.85))
 
 
-def fig_bestval(recs, out_dir, drop_outliers=0.25):
+def fig_bestval(recs, out_dir, drop_outliers=0.25, metric="raw"):
     """One point per (mode, p).
+
+    metric: "raw" takes the best validation checkpoint, "smoothed" the minimum
+    of a moving median of the validation curve.
 
     drop_outliers: a point whose mean sits more than this above the median of
     all the means stays out of the axes and is reported in the legend instead.
     std at p=inf at the medium scale explodes and would flatten everything else.
+    A reference method is drawn as a flat line only when it falls inside the
+    range of the two families, otherwise its value goes to the legend.
     """
-    d = agg_best(recs)
+    d = agg_best(recs, metric)
     for arch in sorted({k[0] for k in d}):
         all_ks = sorted({k[2] for k in d if k[0] == arch})
         if not all_ks:
@@ -176,7 +214,7 @@ def fig_bestval(recs, out_dir, drop_outliers=0.25):
             xs = np.array([xpos(p, all_ks) for p in ks], dtype=float)
             if cutoff is not None:
                 keep = m <= cutoff
-                off += [(mode, ks[i], m[i]) for i in np.where(~keep)[0]]
+                off += [(f"{mode} p={plabel(ks[i])}", m[i]) for i in np.where(~keep)[0]]
                 ks = [k for i, k in enumerate(ks) if keep[i]]
                 m, se, xs = m[keep], se[keep], xs[keep]
                 if not len(ks):
@@ -186,39 +224,32 @@ def fig_bestval(recs, out_dir, drop_outliers=0.25):
                     markersize=5.5, markeredgecolor="white", markeredgewidth=0.8,
                     label=label, zorder=3)
 
+        fam_lo, fam_hi = ax.get_ylim()
+
         # Baselines go in as flat reference lines at p=2: they are not an lp
         # family, so there is no p to sweep. IKA p=2 is the kernel of Song et
-        # al. (p=4 was trained too, but it is part of the table, not the sweep);
-        # older-IKA records are skipped so they cannot corrupt the mean.
-        refs = []
+        # al.; older-IKA records are skipped so they cannot corrupt the mean.
+        # RMSNorm-QK is defined at p=2 only. A reference outside the range of
+        # the families is not drawn, its value goes to the legend instead.
         ika_v = max((r.get("ika_version", 1) for r in recs if r["mode"] == "ika"),
                     default=None)
-        ika = [r["best_val_loss"] for r in recs
-               if r["arch"] == arch and r["mode"] == "ika" and not r["diverged"]
-               and math.isfinite(r["best_val_loss"]) and r["p"] == 2.0
-               and r.get("ika_version", 1) == ika_v]
-        if ika:
-            m = float(np.mean(ika))
-            refs.append(m)
-            ax.axhline(m, color="#9467bd", linestyle=":", linewidth=1.4, zorder=2,
-                       label="IKA (Song et al., baseline)")
-            _note(ax, len(all_ks) - 1, m, f"{m:.4f}", -16, 5, "#9467bd")
-
-        # RMSNorm-QK is defined at p=2 only, so it enters as a flat reference
-        rms = [r["best_val_loss"] for r in recs
-               if r["arch"] == arch and r["mode"] == "rmsnorm_qk"
-               and not r["diverged"] and math.isfinite(r["best_val_loss"])]
-        if rms:
-            m = float(np.mean(rms))
-            refs.append(m)
-            ax.axhline(m, color="#555555", linestyle="-.", linewidth=1.2, zorder=2,
-                       label="RMSNorm-QK (reference)")
-            _note(ax, len(all_ks) - 1, m, f"{m:.4f}", -16, 5, "#555555")
-
-        # axhline does not feed the autoscale, so make room for the references
-        if refs:
-            lo, hi = ax.get_ylim()
-            ax.set_ylim(min(lo, min(refs) - 0.02 * (hi - lo)), hi)
+        for mode, color, ls, label in [
+                ("ika", "#9467bd", ":", "IKA (Song et al., baseline)"),
+                ("rmsnorm_qk", "#555555", "-.", "RMSNorm-QK (reference)")]:
+            ref = [metric_of(r, metric) for r in recs
+                   if r["arch"] == arch and r["mode"] == mode and not r["diverged"]
+                   and r["p"] == 2.0
+                   and (mode != "ika" or r.get("ika_version", 1) == ika_v)]
+            ref = [v for v in ref if v is not None and math.isfinite(v)]
+            if not ref:
+                continue
+            m = float(np.mean(ref))
+            if fam_lo <= m <= fam_hi:
+                ax.axhline(m, color=color, linestyle=ls, linewidth=1.4, zorder=2,
+                           label=label)
+                _note(ax, len(all_ks) - 1, m, f"{m:.4f}", -16, 5, color)
+            else:
+                off.append((label, m))
 
         # Only the points that carry the story are annotated
         for mode, p, col, dy in (("qk", 1.0, "#1f77b4", 9),
@@ -233,13 +264,16 @@ def fig_bestval(recs, out_dir, drop_outliers=0.25):
         ax.set_xticklabels([plabel(p) for p in all_ks])
         _style_axis(ax, xrot=30 if len(all_ks) > 8 else 0)
         ax.set_xlabel("Norm exponent $p$")
-        ax.set_ylabel("Best validation loss")
-        ax.set_title(title_for(arch, [r for r in recs if r["arch"] == arch],
-                               "best validation loss against $p$"), fontsize=12)
+        ax.set_ylabel("Smoothed best val loss" if metric == "smoothed"
+                      else "Best validation loss")
+        what = ("smoothed best validation loss against $p$" if metric == "smoothed"
+                else "best validation loss against $p$")
+        ax.set_title(title_for(arch, [r for r in recs if r["arch"] == arch], what),
+                     fontsize=12)
         handles, _ = ax.get_legend_handles_labels()
-        for mode, p, val in off:
+        for lab, val in off:
             handles.append(plt.Line2D([], [], linestyle="none", color="none",
-                                      label=f"{mode} p={plabel(p)}: {val:.4f}, off scale"))
+                                      label=f"{lab}: {val:.4f}, off scale"))
         ax.legend(handles=handles, fontsize=9, loc="upper center",
                   bbox_to_anchor=(0.5, -0.26), ncol=2, frameon=False,
                   title=r"Shaded: $\pm$1 SEM across runs", title_fontsize=8.5)

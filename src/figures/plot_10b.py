@@ -17,6 +17,16 @@ DIRS = {
     ("std", 2.5): ["runs_gpt2_10B_stdp25"],
     ("std", 3.0): ["runs_gpt2_10B_stdp3"],
 }
+DIRS_MEDIUM = {
+    ("qk", 2.0): ["runs_gpt2_10B_medium"],
+    ("qk", 3.0): ["runs_gpt2_10B_medium"],
+    ("qk", 4.0): ["runs_gpt2_10B_medium"],
+    ("qk", 6.0): ["runs_gpt2_10B_medium"],
+    ("qk", float("inf")): ["runs_gpt2_10B_medium"],
+    ("rmsnorm_qk", 2.0): ["runs_gpt2_10B_medium"],
+    ("std", 2.0): ["runs_gpt2_10B_medium"],
+    ("std", 3.0): ["runs_gpt2_10B_medium"],
+}
 # qk p2 / std p2: the seeds 0-2 live in *_EqualStart (valid, A == B at p=2) and
 # the new seeds in runs_gpt2_10B_A. qk p3/p4 only from InitA: init matters for
 # qk when p != 2.
@@ -30,9 +40,26 @@ COLOR = {"qk": "tab:blue", "std": "tab:orange", "rmsnorm_qk": "tab:green"}
 MARKER = {"qk": "o", "std": "s", "rmsnorm_qk": "^"}
 
 
-def load_10b():
+def _rolling_median(y, window=11):
+    y = np.asarray(y, dtype=float)
+    n = y.size
+    if n == 0:
+        return y
+    if window % 2 == 0:
+        window += 1
+    if n < window:
+        window = n if n % 2 == 1 else n - 1
+    half = window // 2
+    if half == 0:
+        return y
+    pad = np.pad(y, half, mode="edge")
+    return np.array([np.median(pad[i:i + window]) for i in range(n)])
+
+
+def load_10b(dirs_map=None, metric="raw"):
+    dirs_map = dirs_map or DIRS
     by_cfg = defaultdict(list)
-    for (mode, p), dirs in DIRS.items():
+    for (mode, p), dirs in dirs_map.items():
         dirs = OVERRIDE.get((mode, p), dirs)
         for d in dirs:
             for fp in glob.glob(os.path.join(d, "*.json")):
@@ -43,13 +70,18 @@ def load_10b():
                 rp = float(r.get("p", 0))
                 if rp >= 1e6:
                     rp = float("inf")
-                if r.get("mode") != mode or rp != p:
+                if r.get("mode") != mode or rp != p or r.get("diverged"):
                     continue
-                v = r.get("best_val_loss")
-                if v is not None and not r.get("diverged"):
-                    vh = r.get("val_history") or []
-                    tok = (vh[-1]["step"] * (r["total_tokens"] / r["max_steps"]) / 1e9) if vh else None
-                    by_cfg[(mode, p)].append((v, tok))
+                vh = r.get("val_history") or []
+                if metric == "raw":
+                    v = r.get("best_val_loss")
+                else:
+                    v = (float(_rolling_median([h["val_loss"] for h in vh]).min())
+                         if vh else None)
+                if v is None:
+                    continue
+                tok = (vh[-1]["step"] * (r["total_tokens"] / r["max_steps"]) / 1e9) if vh else None
+                by_cfg[(mode, p)].append((v, tok))
     return by_cfg
 
 
@@ -62,11 +94,25 @@ def fig_bestval(by_cfg, out_dir):
     save(fig, out_dir, "fig_bestval_gpt2-small_10B")
 
 
-def _panel(ax, by_cfg):
+def fig_bestval_medium(out_dir, metric="raw"):
+    by_cfg = load_10b(DIRS_MEDIUM, metric)
+    print("10B medium configs loaded:", {k: len(v) for k, v in sorted(by_cfg.items())})
+    fig, ax = plt.subplots(figsize=(6.8, 4.4))
+    what = ("smoothed best validation loss" if metric == "smoothed"
+            else "best validation loss")
+    ylab = "Smoothed best val loss" if metric == "smoothed" else "Best val loss"
+    _panel(ax, by_cfg, title=f"GPT-2 medium, 10B tokens: {what} against $p$",
+           ylabel=ylab)
+    save(fig, out_dir, "fig_bestval_gpt2-medium_10B")
+
+
+def _panel(ax, by_cfg, title="GPT-2 small, 10B tokens: best validation loss against $p$",
+           ylabel="Best val loss"):
     stats = {}
     for (mode, p), rows in by_cfg.items():
         vals = np.array([v for v, _ in rows])
-        stats[(mode, p)] = (vals.mean(), vals.std(ddof=1) / math.sqrt(len(vals)), len(vals))
+        sem = vals.std(ddof=1) / math.sqrt(len(vals)) if len(vals) > 1 else 0.0
+        stats[(mode, p)] = (vals.mean(), sem, len(vals))
     # The exponent itself is the horizontal axis, so the same p sits at the same
     # position in the two families and they can be compared directly. The
     # exponents take equally spaced slots, as in the other best-validation
@@ -99,8 +145,8 @@ def _panel(ax, by_cfg):
               fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14),
               ncol=3, frameon=False)
     ax.set_xlabel(r"Norm exponent $p$")
-    ax.set_ylabel("Best val loss")
-    ax.set_title("GPT-2 small, 10B tokens: best validation loss against $p$")
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
     ax.grid(alpha=0.3)
     return stats
 
@@ -127,7 +173,7 @@ def draw_washout(ax, hist=None):
                     color=COLOR[mode], label=f"{MODE_LABEL[mode]} p={_plabel(p)}")
     ax.axhline(0, color="k", lw=0.8)
     ax.set_xlabel("Training budget (B tokens)")
-    ax.set_ylabel(r"best-so-far$(p) - $best-so-far$(p=2)$" + "\n" + r"(positive: $p$ better)")
+    ax.set_ylabel(r"best-so-far$(p) - $best-so-far$(p=2)$" + "\n" + r"(negative: $p$ better)")
     ax.set_title(r"GPT-2 small: advantage of $p>2$ over $p=2$ across budgets")
     ax.legend(fontsize=8)
     ax.grid(alpha=0.3)
@@ -221,14 +267,17 @@ def main():
     ap.add_argument("--skip-evolution", action="store_true")
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
-    by_cfg = load_10b()
+    by_cfg = load_10b(metric="smoothed")
     print("10B configs loaded:", {k: len(v) for k, v in sorted(by_cfg.items())})
     fig, ax = plt.subplots(figsize=(6.8, 4.4))
-    _panel(ax, by_cfg)
+    _panel(ax, by_cfg,
+           title="GPT-2 small, 10B tokens: smoothed best validation loss against $p$",
+           ylabel="Smoothed best val loss")
     save(fig, args.out_dir, "fig_bestval_gpt2-small_10B")
     fig2, ax2 = plt.subplots(figsize=(6.0, 4.0))
     draw_washout(ax2)
     save(fig2, args.out_dir, "fig_washout_gpt2-small")
+    fig_bestval_medium(args.out_dir, metric="smoothed")
     if not args.skip_evolution:
         fig_evolution(args.out_dir)
 
