@@ -32,9 +32,6 @@ MEM="${MEM:-32gb}"
 MAX_LR="${MAX_LR:-6e-4}"
 MIN_LR="${MIN_LR:-6e-5}"
 SUFFIX="${SUFFIX:-}"
-if [ "${LP_INIT_MODE:-dk}" = "EqualStart" ] && [[ "${SUFFIX}" != *"EqualStart"* ]]; then
-    SUFFIX="${SUFFIX}_EqualStart"
-fi
 LAMBADA="${LAMBADA:-$WORK/data/lambada_openai_val.jsonl}"
 mkdir -p logs "$WORK/runs_gpt2${SUFFIX}" "$WORK/checkpoints${SUFFIX}"
 

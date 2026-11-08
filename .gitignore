@@ -4,46 +4,22 @@ __pycache__/
 .venv/
 .ipynb_checkpoints/
 
-# Generated experiment artifacts
+# Data and everything the experiments write
+data/
+results/
+runs*/
 old_results/
-runs/
-runs_gpt2/
-runs_test/
-runs_invalid/
-runs_gpt2_invalid/
-runs_gpt2_invalid_old/
-runs_gpt2_old/
-runs_gpt2_pilot*/
-runs_gpt2_EqualStart/
-runs_gpt2_10B*/
-runs_gpt2_655M/
-runs_gpt2_655M_fine/
-runs_gpt2_655M_medium/
-runs_gpt2_logits*/
-runs_EqualStart/
+logs*/
 checkpoints*/
-logs/
-logs_*/
-figures_*/
-figuresPreprint/
-runs_manifest*.txt
-stats_report.txt
-*.job
-bench_speed.json
+figures*/
 *.ckpt
 *.ckpt.tmp
 *.resume.r*
-checkpoints/
+runs_manifest*.txt
+stats*.txt
+bench_speed.json
+*.job
 
-# Data
-data/
-
-# OS / editor
+# OS
 .DS_Store
 Thumbs.db
-
-stats_655_A.txt
-stats_655_B.txt
-stats_char_A.txt
-stats_char_B.txt
-figures/

@@ -45,13 +45,11 @@ src/
   training/train_gpt2.py       GPT-2 small and medium on FineWeb-Edu shards
   training/prepare_fineweb.py  tokenization of FineWeb-Edu into uint16 shards
   stats/stats_analysis.py      paired tests against p = 2 with Holm correction
-  stats/smooth_val.py          smoothed metric, minimum of a moving median
   figures/make_figures.py      character-level and 655M-token figures
   figures/plot_10b.py          ten-billion-token figures
   figures/plot_divergence.py   loss and gradient norm of the diverging runs
   tools/enumerate_runs.py      grid of the character-level campaign
   tools/bench_speed.py         throughput of each configuration
-  monitor/                     status of the live runs from the Slurm logs
 slurm/                         launch scripts for the Picasso cluster
 ```
 
@@ -121,10 +119,21 @@ the constraint and the paths have to be adapted to other clusters.
 
 ## Analysis and figures
 
-```bash
-python -m src.stats.stats_analysis runs/ > stats_report.txt
-python -m src.figures.make_figures runs/ figures/
-python -m src.figures.plot_10b figures/ --skip-evolution
+The analysis scripts read the run records from `results/`, with one folder per
+campaign:
+
+```
+results/
+  char/                     character level, nanoGPT
+  gpt2-small_655M/          GPT-2 small, 655M tokens
+  gpt2-medium_655M/         GPT-2 medium, 655M tokens
+  gpt2-small_10B/           GPT-2 small, ten billion tokens
+  gpt2-small_10B_lr2e-4/    the same with learning rate 2e-4, standard scaling
+  gpt2-medium_10B/          GPT-2 medium, ten billion tokens
 ```
 
-`plot_10b.py` reads the run folders listed at the beginning of the file.
+```bash
+python -m src.stats.stats_analysis results/char > stats_report.txt
+python -m src.figures.make_figures results/char figures/
+python -m src.figures.plot_10b figures/ --skip-evolution
+```

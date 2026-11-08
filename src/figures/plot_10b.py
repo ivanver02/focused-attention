@@ -7,39 +7,19 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-DIRS = {
-    ("qk", 2.0): ["runs_gpt2_10B_EqualStart", "runs_gpt2_10B_A"],
-    ("qk", 3.0): ["runs_gpt2_10B_InitA", "runs_gpt2_10B_stdp3"],
-    ("qk", 4.0): ["runs_gpt2_10B_InitA"],
-    ("qk", float("inf")): ["runs_gpt2_10B_A"],
-    ("rmsnorm_qk", 2.0): ["runs_gpt2_10B_rmsnorm"],
-    ("std", 2.0): ["runs_gpt2_10B_EqualStart", "runs_gpt2_10B_A"],
-    ("std", 2.5): ["runs_gpt2_10B_stdp25"],
-    ("std", 3.0): ["runs_gpt2_10B_stdp3"],
-}
-DIRS_MEDIUM = {
-    ("qk", 2.0): ["runs_gpt2_10B_medium"],
-    ("qk", 3.0): ["runs_gpt2_10B_medium"],
-    ("qk", 4.0): ["runs_gpt2_10B_medium"],
-    ("qk", 6.0): ["runs_gpt2_10B_medium"],
-    ("qk", float("inf")): ["runs_gpt2_10B_medium"],
-    ("rmsnorm_qk", 2.0): ["runs_gpt2_10B_medium"],
-    ("std", 2.0): ["runs_gpt2_10B_medium"],
-    ("std", 3.0): ["runs_gpt2_10B_medium"],
-}
-# Records of the separate 655M-token campaign, used as reference points in the
-# gap figure. They are the runs behind the 655M table of the paper
+# Configurations of each figure and the folder of run records they are read from
+CONFIGS_SMALL = [("qk", 2.0), ("qk", 3.0), ("qk", 4.0), ("qk", float("inf")),
+                 ("rmsnorm_qk", 2.0), ("std", 2.0), ("std", 2.5), ("std", 3.0)]
+CONFIGS_MEDIUM = [("qk", 2.0), ("qk", 3.0), ("qk", 4.0), ("qk", 6.0), ("qk", float("inf")),
+                  ("rmsnorm_qk", 2.0), ("std", 2.0), ("std", 3.0)]
+DIRS = {cfg: ["results/gpt2-small_10B"] for cfg in CONFIGS_SMALL}
+DIRS_MEDIUM = {cfg: ["results/gpt2-medium_10B"] for cfg in CONFIGS_MEDIUM}
+
+# The 655M-token campaign gives the reference points of the gap figure
 DIRS_655M = {
-    "gpt2-small": ["old_results/runs_gpt2_655M"],
-    "gpt2-medium": ["runs_gpt2_655M_medium"],
+    "gpt2-small": ["results/gpt2-small_655M"],
+    "gpt2-medium": ["results/gpt2-medium_655M"],
 }
-# qk p2 / std p2: the seeds 0-2 live in *_EqualStart (valid, A == B at p=2) and
-# the new seeds in runs_gpt2_10B_A. qk p3/p4 only from InitA: init matters for
-# qk when p != 2.
-# qk p3 10B lives in runs_gpt2_10B_pDose_EqualStart (B) / InitA (A) on the
-# cluster; std p2 at 2e-4 in runs_gpt2_10B_lr2e4_EqualStart. Not in this copy.
-OVERRIDE = {}
-BASE = "std p2"
 MODE_LABEL = {"qk": "QK norm (focused)", "std": r"Standard scaling ($d_k^{-1/p}$)",
               "rmsnorm_qk": "RMSNorm-QK (reference)"}
 COLOR = {"qk": "tab:blue", "std": "tab:orange", "rmsnorm_qk": "tab:green"}
@@ -66,7 +46,6 @@ def load_10b(dirs_map=None, metric="raw"):
     dirs_map = dirs_map or DIRS
     by_cfg = defaultdict(list)
     for (mode, p), dirs in dirs_map.items():
-        dirs = OVERRIDE.get((mode, p), dirs)
         for d in dirs:
             for fp in glob.glob(os.path.join(d, "*.json")):
                 try:

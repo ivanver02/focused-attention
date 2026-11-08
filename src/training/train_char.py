@@ -222,9 +222,6 @@ def attention_metrics(model, data, cfg, device, gen):
 
 # Character-level architectures
 ARCHES = {
-    "mingpt":  dict(n_layer=6, n_head=6, d_model=192, block_size=128,
-                    batch_size=64, lr=3e-4, iters=4000, warmup=0,
-                    eval_every=200, eval_batches=50, dropout=0.1, cosine=False),
     "nanogpt": dict(n_layer=6, n_head=6, d_model=384, block_size=256,
                     batch_size=64, lr=1e-3, iters=5000, warmup=100,
                     eval_every=250, eval_batches=200, dropout=0.2, cosine=True),

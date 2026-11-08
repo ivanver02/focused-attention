@@ -9,7 +9,6 @@ Reads the records produced by train_char.py (char_level) and train_gpt2.py
   fig_curves_<arch>_<mode>      mean validation trajectories per p
   fig_metrics_<arch>            entropy / logit gap / grad norm vs p
   fig_lr_stability              best loss and divergence fraction vs LR
-  fig_scale_trend               best-p improvement over p=2 across scales
 
 Usage:
   python -m src.figures.make_figures runs/ figures/
@@ -72,7 +71,6 @@ def save_both(fig, out_dir, basename):
 
 
 ARCH_LABEL = {
-    "mingpt": "minGPT, character level",
     "nanogpt": "nanoGPT, character level",
     "gpt2-small": "GPT-2 small",
     "gpt2-medium": "GPT-2 medium",
@@ -756,52 +754,6 @@ def fig_lr_stability(recs, out_dir):
     plt.close(fig)
 
 
-def fig_scale_trend(recs, out_dir):
-    per_scale = defaultdict(lambda: defaultdict(list))
-    for r in recs:
-        if r["diverged"] or r.get("lr_override", False):
-            continue
-        if r["mode"] not in ("qk", "std"):
-            continue
-        if r.get("script") == "train_gpt2":
-            scale = r.get("model", "gpt2-small")
-        else:
-            scale = r["arch"]
-        per_scale[(scale, r["mode"])][r["p"]].append(r["best_val_loss"])
-    if not per_scale:
-        return
-
-    scales = [s for s in ["mingpt", "nanogpt", "gpt2-small", "gpt2-medium"]
-              if any(k[0] == s for k in per_scale)]
-    if not scales:
-        return
-
-    fig, ax = plt.subplots(figsize=(6.0, 3.4))
-    width = 0.35
-
-    for i, (mode, lbl, col) in enumerate([("qk", "QK norm", "#1f77b4"), ("std", "Standard", "#ff7f0e")]):
-        deltas = []
-        for s in scales:
-            byp = per_scale[(s, mode)]
-            if 2.0 not in byp or not byp[2.0]:
-                deltas.append(np.nan)
-                continue
-            m2 = np.mean(byp[2.0])
-            best = min(np.mean(v) for v in byp.values() if v)
-            deltas.append(m2 - best)
-        xs = np.arange(len(scales)) + (i - 0.5) * width
-        ax.bar(xs, deltas, width=width, label=lbl, color=col)
-
-    ax.set_xticks(range(len(scales)))
-    ax.set_xticklabels(scales)
-    ax.set_ylabel(r"Improvement over $p=2$: $L^\star(2) - L^\star(p^{\ast})$")
-    ax.set_title("Maximum improvement over $p=2$ by model scale")
-    ax.legend(fontsize=7)
-    fig.tight_layout()
-    save_both(fig, out_dir, "fig_scale_trend")
-    plt.close(fig)
-
-
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dir")
@@ -815,7 +767,7 @@ if __name__ == "__main__":
     for builder in (fig_bestval, fig_references, fig_fine_zoom, fig_curves,
                     fig_curves_paper, fig_curves_selected, fig_curves_zoom,
                     fig_metrics, fig_metrics_split, fig_dose,
-                    fig_lr_stability, fig_scale_trend):
+                    fig_lr_stability):
         try:
             builder(recs, args.out_dir)
         except Exception as e:
