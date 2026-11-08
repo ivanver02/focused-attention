@@ -1,19 +1,12 @@
 # Char-level GPT trainer for the focused attention study (char_level)
 
 """
-Character-level GPT trainer on Tiny Shakespeare. One process trains one
-(arch, mode, p, fold, seed) configuration and saves a JSON record:
+Character-level GPT on Tiny Shakespeare, one JSON record per run
 
   python -m src.training.train_char --arch nanogpt --mode qk --p 4 --fold 0 --seed 0 \
-      --data tinyshakespeare.txt --out runs/
+      --data data/tinyshakespeare.txt --out runs/
 
-The experimental grid is defined in src/tools/enumerate_runs.py. All p values share
-identical contiguous k-fold splits and seeds for paired evaluation. Runs execute
-under bf16 autocast with deterministic seeding, and runs with non-finite loss are
-marked as diverged. Records store validation loss history and diagnostic metrics
-(attention entropy, logit gap, gradient norm before clipping). Learning rate
-stability runs are flagged with lr_override. Reruns are cheap: a run whose
-record already exists is skipped, and records are written with an atomic rename.
+The grid of the paper is in src/tools/enumerate_runs.py.
 """
 
 import argparse, json, math, os, time
@@ -30,18 +23,14 @@ TRAIN_IMPL_VERSION = 1
 
 
 def record_staleness(rec_path):
-    """
-    Reason string when a stored record must not be reused, else None
-
-    A record without impl_version is taken as current. A record from an older
-    implementation is archived instead of deleted, so it never blocks a rerun.
-    """
+    """Reason why a stored record cannot be reused, or None"""
     try:
         with open(rec_path) as f:
             rec = json.load(f)
     except Exception as exc:
         return f"unreadable record ({exc})"
 
+    # A record without version is taken as current
     version = rec.get("impl_version", ATTN_IMPL_VERSION)
     if version != ATTN_IMPL_VERSION:
         return f"impl_version={version}, expected {ATTN_IMPL_VERSION}"
@@ -90,12 +79,7 @@ class Block(nn.Module):
 
 
 class GPT(nn.Module):
-    """
-    Pre-LN GPT with weight tying, parameterized by the attention kind
-
-    kind and p configure every attention block through build_attention, and p
-    may be float('inf') for the max metric
-    """
+    """Pre-LN GPT with weight tying and the attention given by kind and p"""
 
     def __init__(self, vocab, block_size, n_layer, n_head, d_model,
                  kind, p, dropout):
@@ -162,21 +146,10 @@ def get_batch(data, block_size, batch_size, device, gen):
     return x.to(device), y.to(device)
 
 
-# Measured attention metrics for analysis: entropy, logit gap and gradient norm
-# are reported as functions of p on trained models
+# Attention metrics of the trained models
 @torch.no_grad()
 def attention_metrics(model, data, cfg, device, gen):
-    """
-    Mean attention entropy per query (nats), and the mean gap between the
-    two largest attention logits, each averaged over heads and layers
-
-    model: the trained GPT
-    data: validation split the evaluation batch is drawn from
-    cfg: the arch config dict with block_size
-    gen: torch generator for the evaluation batch, the same one used in training
-
-    Recomputes one batch eagerly, off the Flash path as a diagnostic metric, not as a training signal.
-    """
+    """Mean attention entropy and gap between the two largest logits, over heads and layers"""
     was_training = model.training
     model.eval()
     x, _ = get_batch(data, cfg["block_size"], 8, device, gen)

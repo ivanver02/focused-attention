@@ -1,22 +1,16 @@
-# Plot training instability from raw Slurm logs, for runs that never wrote a
-# JSON record (diverged/unfinished). Shows validation loss and pre-clip
-# gradient norm vs step, so a loss/gradient explosion is visible even when the
-# run was stopped part way.
+# Validation loss and gradient norm of the diverging runs of standard scaling
 
 """
-  python -m src.figures.plot_divergence logs_divergence/ figures_divergence/
+  python -m src.figures.plot_divergence results/gpt2-small_divergence figures/       --panels loss --stem fig_divergence_std_loss
 """
 
-import argparse, glob, os, re
+import argparse, glob, json, os
 from collections import defaultdict
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-
-RUN_RE = re.compile(r"run:\s*model=(\S+)\s+mode=(\S+)\s+p=(\S+)\s+fold=(\d+)\s+seed=(\d+)")
-STEP_RE = re.compile(r"^step (\d+)/\d+ val ([0-9.]+) gradnorm ([0-9.]+)")
 
 
 def plabel(p):
@@ -36,29 +30,22 @@ def model_label(name):
 
 
 def parse(fp):
-    meta, rows = None, []
-    with open(fp, errors="ignore") as f:
-        for line in f:
-            if meta is None:
-                m = RUN_RE.search(line)
-                if m:
-                    p = float(m.group(3))
-                    if p >= 1e6:
-                        p = float("inf")
-                    meta = (m.group(1), m.group(2), p, int(m.group(4)), int(m.group(5)))
-            m = STEP_RE.match(line)
-            if m:
-                rows.append((int(m.group(1)), float(m.group(2)), float(m.group(3))))
+    """(model, mode, p, fold, seed) and the (step, val_loss, grad_norm) rows of a record"""
+    with open(fp) as f:
+        r = json.load(f)
+    p = float("inf") if r["p"] >= 1e6 else float(r["p"])
+    meta = (r["model"], r["mode"], p, r["fold"], r["seed"])
+    rows = [(h["step"], h["val_loss"], h["grad_norm"]) for h in r["val_history"]]
     return meta, rows
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("log_dir")
+    ap.add_argument("run_dir")
     ap.add_argument("out_dir")
     ap.add_argument("--mode", default="std")
     ap.add_argument("--tag", default="",
-                    help="suffix for the output name, keeps earlier figures intact")
+                    help="suffix for the output file name")
     ap.add_argument("--panels", default="loss,grad",
                     help="which panels to draw: loss, grad, or both")
     ap.add_argument("--stem", default="",
@@ -67,13 +54,13 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
 
     merged = defaultdict(list)
-    for fp in glob.glob(os.path.join(args.log_dir, "*.out")):
+    for fp in glob.glob(os.path.join(args.run_dir, "*.json")):
         meta, rows = parse(fp)
         if meta and rows and meta[1] == args.mode:
             merged[meta].extend(rows)
 
     if not merged:
-        raise SystemExit(f"no {args.mode} runs parsed in {args.log_dir}")
+        raise SystemExit(f"no {args.mode} runs found in {args.run_dir}")
 
     colors = {2.0: "#1f77b4", 8.0: "#e07b39", float("inf"): "#d62728"}
 
@@ -103,7 +90,8 @@ def main():
         raise SystemExit(f"unsupported --panels {args.panels!r}")
 
     ps = sorted({k[2] for k in merged})
-    for key, rows in merged.items():
+    # Runs drawn by exponent and seed, so the larger exponents stay on top
+    for key, rows in sorted(merged.items(), key=lambda kv: (kv[0][2], kv[0][4])):
         _, _, p, _, _ = key
         rows = sorted(rows)
         s = [r[0] for r in rows]
@@ -130,7 +118,7 @@ def main():
         ax_grad.set_title(head + f": gradient norm of {word} at high $p$")
 
     if len(panels) == 2:
-        fig.suptitle("Divergence at high $p$ (raw logs, truncated runs included)", y=1.02)
+        fig.suptitle("Divergence at high $p$", y=1.02)
     fig.tight_layout()
     stem = args.stem or f"fig_divergence_{args.mode}{args.tag}"
     for ext in (".pdf", ".png"):

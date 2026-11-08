@@ -1,24 +1,29 @@
 # Paired significance analysis over the run records
 
 """
-Compares every p against the Euclidean baseline p=2 within each family,
-using paired tests over the shared (fold, seed) units: run r(p, fold, seed)
-and r(p=2, fold, seed) form a matched pair, so the variance between folds
-drops out of the test. Reports Wilcoxon and paired t, Cohen's d_z, 95% CIs,
-a one-sided sign test and a Holm-Bonferroni correction across the family of
-comparisons. Runs flagged lr_override belong to the LR stability sweep and
-are reported in a separate divergence panel.
+Every p against p=2 within each family, and the gap between the families,
+with paired tests by fold and seed and the Holm correction
 
-  python -m src.stats.stats_analysis runs/ > stats_report.txt
+  python -m src.stats.stats_analysis results/char
+  python -m src.stats.stats_analysis results/gpt2-small_10B --metric smoothed
 """
 
-import glob, json, sys, math
+import argparse, glob, json, math
 from collections import defaultdict
 import numpy as np
 from scipy import stats
 
 
-def load(run_dir):
+def smoothed_best(val_history, window=11):
+    """Minimum of the centered moving median of a validation curve"""
+    losses = np.array([h["val_loss"] for h in val_history], dtype=float)
+    window = min(window, len(losses) if len(losses) % 2 else len(losses) - 1)
+    half = window // 2
+    padded = np.pad(losses, half, mode="edge")
+    return float(min(np.median(padded[i:i + window]) for i in range(len(losses))))
+
+
+def load(run_dir, metric="raw", window=11):
     recs = []
     for fp in glob.glob(f"{run_dir}/*.json"):
         with open(fp) as f:
@@ -31,16 +36,15 @@ def load(run_dir):
             r["arch"] = r["model"]
         if r["p"] >= 1e6:
             r["p"] = float("inf")
+
+        # The smoothed score replaces the raw one, so every test below uses it
+        if metric == "smoothed" and r.get("val_history"):
+            r["best_val_loss"] = smoothed_best(r["val_history"], window)
     return recs
 
 
 def paired(recs, arch, mode, p, baseline=2.0):
-    """
-    Matched (test_p, baseline) losses keyed by (fold, seed)
-
-    baseline is the reference exponent each p is tested against. LR sweep
-    runs are excluded so they cannot contaminate the paired tests
-    """
+    """Losses of p and of the baseline exponent on the (fold, seed) units they share"""
     key = lambda r: (r["fold"], r["seed"])
     A = {key(r): r["best_val_loss"] for r in recs
          if r["arch"] == arch and r["mode"] == mode and r["p"] == p
@@ -118,6 +122,28 @@ def analyze(recs):
                       f"{row['ttest_p']:>8.4f} {row['sign_p']:>7.4f} {hp:>7.4f}{star}")
 
 
+def family_gap(recs):
+    """Standard scaling minus query-key normalization at p=2, paired by fold and seed"""
+    print("\n=== gap between the families at p=2 (std minus qk, paired) ===")
+    print(f"{'arch':>12} {'n':>3} {'gap':>9} {'t':>7} {'t-test':>8}")
+
+    for arch in sorted({r["arch"] for r in recs}):
+        key = lambda r: (r["fold"], r["seed"])
+        losses = {}
+        for mode in ("qk", "std"):
+            losses[mode] = {key(r): r["best_val_loss"] for r in recs
+                            if r["arch"] == arch and r["mode"] == mode and r["p"] == 2.0
+                            and not r["diverged"] and not r.get("lr_override", False)}
+
+        # Only the units trained in both families enter the test
+        common = sorted(set(losses["qk"]) & set(losses["std"]))
+        if len(common) < 3:
+            continue
+        gap = np.array([losses["std"][k] - losses["qk"][k] for k in common])
+        t_stat, t_p = stats.ttest_1samp(gap, 0.0)
+        print(f"{arch:>12} {len(gap):>3} {gap.mean():>+9.4f} {t_stat:>7.2f} {t_p:>8.4f}")
+
+
 def summary_table(recs):
     """Mean +/- std best val loss and mean attention entropy per config"""
     agg = defaultdict(list)
@@ -137,18 +163,13 @@ def summary_table(recs):
     for k in sorted(agg):
         v = np.array(agg[k])
         e = np.array(ent[k]) if ent[k] else np.array([float('nan')])
+        sd = v.std(ddof=1) if len(v) > 1 else float("nan")
         print(f"{k[0]:>10} {k[1]:>10} {k[2]:>6} {len(v):>3} "
-              f"{v.mean():>9.4f} {v.std(ddof=1):>8.4f} {e.mean():>9.3f}")
+              f"{v.mean():>9.4f} {sd:>8.4f} {e.mean():>9.3f}")
 
 
 def lr_stability(recs):
-    """
-    LR stability study: diverged count and best loss per learning rate
-
-    Includes the main grid runs at p in {2, 4} under the default LR as the
-    reference point, plus every --lr override, so the panel spans the full
-    sweep.
-    """
+    """Diverged runs and best loss per learning rate, with the default rate from the main grid"""
     agg = defaultdict(list)
 
     for r in recs:
@@ -222,13 +243,20 @@ def downstream_table(recs):
 
 
 if __name__ == "__main__":
-    run_dir = sys.argv[1] if len(sys.argv) > 1 else "runs"
-    recs = load(run_dir)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run_dir", help="folder of run records, e.g. results/char")
+    ap.add_argument("--metric", choices=["raw", "smoothed"], default="raw",
+                    help="raw best validation loss, or minimum of the moving median")
+    ap.add_argument("--window", type=int, default=11, help="evaluations in the moving median")
+    args = ap.parse_args()
+    recs = load(args.run_dir, args.metric, args.window)
 
     if not recs:
-        sys.exit(f"no JSON records found in {run_dir}")
-        
+        raise SystemExit(f"no JSON records found in {args.run_dir}")
+
+    print(f"metric: {args.metric}")
     summary_table(recs)
     analyze(recs)
+    family_gap(recs)
     lr_stability(recs)
     downstream_table(recs)

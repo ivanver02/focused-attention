@@ -1,29 +1,10 @@
 # Token-level GPT-2 trainer for the focused attention study (gpt2_small / gpt2_medium)
 
 """
-GPT-2 small (124M) and medium (350M) on FineWeb-Edu BPE shards, DDP over
-one node via torchrun, bf16 autocast with optional torch.compile, gradient
-accumulation to a fixed effective token batch, cosine LR with warmup and grad
-clipping. The attention comes from lp_attention.py unchanged, so the Flash
-path and every value of p carry over from the char-level runs. The gpt2_small runs
-use seeds while char_level keeps the full cross-validation. The final model runs
-the HellaSwag and LAMBADA zero-shot evals on rank 0, and each run writes one
-JSON record in the schema stats_analysis.py already consumes. Reruns are
-cheap: a run whose record already exists is skipped on every rank, and
-records are written with an atomic rename. Long runs are also checkpointed
-every --ckpt_secs seconds, so a job killed by the Slurm walltime resumes from
-the last save instead of restarting.
+GPT-2 small and medium on FineWeb-Edu token shards, one JSON record per run
 
-Data: a directory of .npy shards of uint16 GPT-2 BPE tokens, filenames
-containing "train"/"val" (Karpathy build-nanogpt format). Pre-tokenized
-edu_fineweb10B shards can be used directly or generated with prepare_fineweb.py.
-
-  torchrun --standalone --nproc_per_node=8 -m src.training.train_gpt2 \
-      --model gpt2-small --mode qk --p 4 --fold 0 --seed 0 \
-      --data $FSCRATCH/data/edu_fineweb10B --total_tokens 10_000_000_000 \
-      --hellaswag $FSCRATCH/data/hellaswag_val.jsonl --out $FSCRATCH/runs_gpt2
-
-Submit through slurm/sbatch_picasso_gpt2.sh.
+  python -m src.training.train_gpt2 --model gpt2-small --mode qk --p 2 --k 1 \
+      --data data/edu_fineweb10B --out runs_gpt2/
 """
 
 import argparse, glob, json, math, os, time
@@ -39,25 +20,19 @@ from src.model.lp_attention import (build_attention, lp_normalize, ATTN_IMPL_VER
                                     ATTN_INIT_VERSION, IKA_IMPL_VERSION)
 
 
-# bf16 autocast is on by default; --fp32 turns it off (and disables TF32) for the
-# full-precision ablation. Kept as a module flag so the eval helpers, which do not
-# receive args, follow the same setting.
+# bf16 autocast, which --fp32 turns off
 AUTOCAST = True
 
 
 def record_staleness(rec_path):
-    """
-    Reason string when a stored record must not be reused, else None
-
-    A record without impl_version is taken as current. A record from an older
-    implementation is archived instead of deleted, so it never blocks a rerun.
-    """
+    """Reason why a stored record cannot be reused, or None"""
     try:
         with open(rec_path) as f:
             rec = json.load(f)
     except Exception as exc:
         return f"unreadable record ({exc})"
 
+    # A record without version is taken as current
     version = rec.get("impl_version", ATTN_IMPL_VERSION)
     if version != ATTN_IMPL_VERSION:
         return f"impl_version={version}, expected {ATTN_IMPL_VERSION}"
@@ -206,16 +181,7 @@ class GPT(nn.Module):
 
     @torch.no_grad()
     def attention_metrics(self, idx):
-        """
-        Mean attention entropy (nats) and mean top-1 minus top-2 logit gap,
-        averaged over heads and layers, from one eager forward pass
-
-        This is the token-level counterpart of the char probe in train_char.py
-        and covers the fused families (qk, std) plus the Lp-generalized
-        RMSNorm-QK; ika returns NaN. It recomputes the logits off the Flash
-        path, as a diagnostic, not as a training signal, so it never affects
-        optimization.
-        """
+        """Mean attention entropy and gap between the two largest logits, over heads and layers"""
         was_training = self.training
         self.eval()
         T = idx.size(1)
@@ -271,15 +237,7 @@ class GPT(nn.Module):
 
     @torch.no_grad()
     def logit_probe(self, idx):
-        """
-        Largest absolute attention logit of each layer on a fixed batch, for
-        the logit-growth curves along training
-
-        For query-key normalization it also returns the largest gain of each
-        layer and the bound it sets on the logits, alpha * max(1, d_k^(1-2/p)),
-        so the curves can be read against the bound of the theory section.
-        Like attention_metrics it runs eager and never touches optimization.
-        """
+        """Largest absolute attention logit of each layer, and the gain and logit bound in qk"""
         was_training = self.training
         self.eval()
         T = idx.size(1)
@@ -310,12 +268,7 @@ class GPT(nn.Module):
         return dict(max_logit=max_logit, max_alpha=max_alpha, logit_bound=logit_bound)
 
     def configure_optimizer(self, lr, weight_decay, betas, device):
-        """
-        AdamW with decay on matrices only
-
-        device is the device type string, and "cuda" selects the fused
-        implementation
-        """
+        """AdamW with weight decay on matrices only, fused on CUDA"""
         # Decay for matrices, no decay for biases and one-dimensional params
         decay, nodecay = [], []
 
@@ -342,19 +295,12 @@ def _load_shard(path):
 
 
 class ShardLoader:
-    """
-    DDP-sharded streaming loader over .npy token shards
-
-    B and T are the micro-batch and sequence length, rank and world the DDP
-    rank and world size. Validation reads the dataset's own val shards. For
-    training with k > 1, the loader excludes one in every k train shards
-    according to `fold`, so folds see different data and the 5-fold protocol
-    carries over to the token level.
-    """
+    """Streaming loader over .npy token shards, split across the DDP ranks"""
 
     def __init__(self, data_dir, split, B, T, rank, world, k=5, fold=0):
         self.B, self.T, self.rank, self.world = B, T, rank, world
         shards = sorted(glob.glob(os.path.join(data_dir, f"*{split}*.npy")))
+        # With k folds, one in every k training shards is left out
         if split == "train" and k > 1:
             shards = [s for i, s in enumerate(shards) if i % k != fold]
         assert shards, f"no {split} shards found in {data_dir}"
@@ -393,16 +339,7 @@ class ShardLoader:
 
 @torch.no_grad()
 def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
-    """
-    Length-normalized 4-way accuracy, the standard HellaSwag metric
-
-    enc is the GPT-2 BPE encoder from tiktoken, limit caps the examples for
-    quick iterations. Reads the HellaSwag validation jsonl, downloaded beforehand from
-    https://raw.githubusercontent.com/rowanz/hellaswag/master/data/hellaswag_val.jsonl
-
-    Returns None when the file or the tokenizer is unavailable, and training
-    still finishes without the eval.
-    """
+    """Length-normalized HellaSwag accuracy, None without the file or the tokenizer"""
     if not os.path.exists(jsonl_path) or enc is None:
         return None
     model.eval()
@@ -455,16 +392,7 @@ def eval_hellaswag(model, jsonl_path, device, enc, limit=None):
 
 @torch.no_grad()
 def eval_lambada(model, jsonl_path, device, enc, limit=None):
-    """
-    LAMBADA (openai) accuracy on the next word, downstream eval #2
-
-    enc is the GPT-2 BPE encoder from tiktoken, limit caps the examples for
-    quick iterations. llm.c-style protocol: encode the sentence and predict
-    its last token from the prefix. Accepts jsonl lines with a "text" field
-    (HF lambada_openai) or "context"/"target" pairs. 
-    
-    Returns None when the file or tokenizer is unavailable.
-    """
+    """LAMBADA accuracy on the last word, None without the file or the tokenizer"""
     if not os.path.exists(jsonl_path) or enc is None:
         return None
     model.eval()
@@ -572,9 +500,7 @@ def main():
     args = ap.parse_args()
     tag = f"{args.model}_{args.mode}_p{args.p}_f{args.fold}_s{args.seed}"
 
-    # An existing record from the current implementation means the run is done.
-    # All ranks read the same record and decide together, and rank 0 archives an
-    # older one before the run is trained again
+    # Skip a run whose record is already there, or archive it if it is outdated
     rec_path = os.path.join(args.out, tag + ".json")
     rank_env = int(os.environ.get("RANK", "0"))
     if os.path.exists(rec_path):
@@ -864,9 +790,7 @@ def main():
         os.replace(tmp, rec_path)
         print(f"[done] {tag} best_val={best:.4f} hellaswag={hs} lambada={lb}")
 
-    # A finished run drops the resume point; a stopped or killed one keeps it.
-    # Deliberately after the record, so a job killed during the downstream evals
-    # is recoverable: the next job resumes at max_steps and redoes only the evals
+    # The checkpoint is deleted only after the record is written
     if use_ckpt and not stopped_early:
         for r in range(world):
             try:

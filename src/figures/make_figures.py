@@ -1,18 +1,9 @@
 # Publication figure generation from experiment run records
 
 """
-Reads the records produced by train_char.py (char_level) and train_gpt2.py
-(gpt2_small / gpt2_medium) and writes, both PDF and PNG per figure:
+Character-level and 655M-token figures, in PDF and PNG
 
-  fig_bestval_<arch>            best val loss by p, per family with baselines
-  fig_fine_zoom_<arch>          high-density zoom on p in [1.5, 3.0] with basin minimum
-  fig_curves_<arch>_<mode>      mean validation trajectories per p
-  fig_metrics_<arch>            entropy / logit gap / grad norm vs p
-  fig_lr_stability              best loss and divergence fraction vs LR
-
-Usage:
-  python -m src.figures.make_figures runs/ figures/
-  (run_dir may be a comma-separated list of directories, e.g. a,b)
+  python -m src.figures.make_figures results/char figures/
 """
 
 import argparse, glob, json, math, os
@@ -172,16 +163,10 @@ def _note(ax, x, y, text, dx, dy, color):
 
 
 def fig_bestval(recs, out_dir, drop_outliers=0.25, metric="raw"):
-    """One point per (mode, p).
+    """Best validation loss against p, one point per family and exponent
 
-    metric: "raw" takes the best validation checkpoint, "smoothed" the minimum
-    of a moving median of the validation curve.
-
-    drop_outliers: a point whose mean sits more than this above the median of
-    all the means stays out of the axes and is reported in the legend instead.
-    std at p=inf at the medium scale explodes and would flatten everything else.
-    A reference method is drawn as a flat line only when it falls inside the
-    range of the two families, otherwise its value goes to the legend.
+    A point more than drop_outliers above the median of the means, such as a
+    diverged run, goes to the legend so it does not flatten the rest.
     """
     d = agg_best(recs, metric)
     for arch in sorted({k[0] for k in d}):
@@ -222,9 +207,7 @@ def fig_bestval(recs, out_dir, drop_outliers=0.25, metric="raw"):
 
         fam_lo, fam_hi = ax.get_ylim()
 
-        # RMSNorm-QK and IKA are drawn as flat lines at p=2, since they have no
-        # exponent to sweep. Only the latest IKA version enters the mean, and a
-        # reference outside the range of the families goes to the legend instead
+        # RMSNorm-QK and IKA have no exponent, so they are flat lines at p=2
         ika_v = max((r.get("ika_version", 1) for r in recs if r["mode"] == "ika"),
                     default=None)
         for mode, color, ls, label in [

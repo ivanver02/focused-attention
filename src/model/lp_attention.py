@@ -2,16 +2,10 @@
 # standard scaling, and the RMSNorm-QK / Implicit Kernel Attention baselines
 
 """
-Focused attention is SDPA on Q,K normalized with the Lp norm (QK family),
-or plain SDPA with the scale d_k^{-1/p} (std family). In both cases the fused
-kernel runs for every p:
+Both families call the fused SDPA kernel for every p:
 
-    QK:   softmax(alpha * Qhat Khat^T) V  ==  SDPA(alpha*Qhat, Khat, V, scale=1)
+    qk:   softmax(alpha * Qhat Khat^T) V  ==  SDPA(alpha*Qhat, Khat, V, scale=1)
     std:  softmax(QK^T / d_k^{1/p}) V     ==  SDPA(Q, K, V, scale=d_k^{-1/p})
-
-The learnable gain alpha is folded into the query, so gradients still flow
-through the fused kernel. Requires PyTorch 2.1 or newer, for the scale
-argument of SDPA.
 """
 
 import math
@@ -43,18 +37,7 @@ def lp_normalize(x: torch.Tensor, p: float, dim: int = -1, eps: float = 1e-12) -
 
 
 class LpCausalSelfAttention(nn.Module):
-    """
-    Causal multi-head self-attention with Lp normalization
-
-    d_model: embedding dimension
-    n_head: number of heads, d_model must be divisible by it
-    p: the Lp exponent, float('inf') for the max metric
-    mode: "qk" for Lp query-key normalization, "std" for the generalized
-        standard scaling d_k^{-1/p}
-    dropout: attention and residual dropout
-    learnable_alpha: whether the per-head gain is trained, qk mode only
-    alpha_init: initial value of the softplus gain
-    """
+    """Causal self-attention with Lp query-key normalization, mode qk, or scale d_k^(-1/p), mode std"""
 
     def __init__(self, d_model, n_head, p=2.0, mode="qk", dropout=0.0,
                  learnable_alpha=True, alpha_init=None):
@@ -160,14 +143,7 @@ class RMSNormQKAttention(LpCausalSelfAttention):
 
 
 class ImplicitKernelAttention(nn.Module):
-    """
-    Song et al. (2021) Implicit Kernel Attention, Lp magnitude variant.
-
-    Proposition 1 factorizes the attention weight into an RBF similarity and a
-    magnitude term, alpha_ij ~ exp((-||q-k||^2 + ||q||_p + ||k||_p) / (2 sqrt(d_k))).
-    With p=2 this reduces exactly to the scaled dot-product. Custom logits, so it
-    runs in standard (eager) PyTorch instead of the fused attention kernels.
-    """
+    """Implicit Kernel Attention of Song et al. (2021), which cannot use the fused kernel"""
 
     def __init__(self, d_model, n_head, p=2.0, dropout=0.0):
         super().__init__()
@@ -187,9 +163,7 @@ class ImplicitKernelAttention(nn.Module):
         k = k.view(B, T, self.n_head, d).transpose(1, 2)
         v = v.view(B, T, self.n_head, d).transpose(1, 2)
 
-        # RBF similarity, expanded so the (B, H, T, T) product is built: ||q - k||^2 = |q|^2 - 2 q.k + |k|^2
-        # Done in float32: the expansion cancels O(d_k) terms against each other, and
-        # bfloat16 autocast would round away most of the (much smaller) result
+        # RBF term as |q|^2 - 2 q.k + |k|^2, in float32 because bf16 rounds away the difference
         qf, kf = q.float(), k.float()
         q2 = (qf * qf).sum(-1, keepdim=True)                    # dimension (B, H, T, 1)
         k2 = (kf * kf).sum(-1, keepdim=True).transpose(-1, -2)  # dimension (B, H, 1, T)
@@ -211,12 +185,7 @@ class ImplicitKernelAttention(nn.Module):
 
 
 def build_attention(kind, d_model, n_head, p=2.0, dropout=0.0):
-    """
-    Factory for attention modules across models.
-
-    kind: "qk" focused attention, "std" generalized standard scaling,
-    "rmsnorm_qk" the RMSNorm baseline, "ika" the Song et al. baseline
-    """
+    """Attention module for kind qk, std, rmsnorm_qk or ika"""
     if kind == "qk":
         return LpCausalSelfAttention(d_model, n_head, p=p, mode="qk", dropout=dropout)
     if kind == "std":

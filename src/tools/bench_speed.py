@@ -1,9 +1,7 @@
 # End-to-end speed benchmark for attention throughput and latency
 
 """
-Times full training iterations (forward, backward, optimizer step) under bf16
-autocast on one GPU across (mode, p) configurations and baselines to evaluate
-throughput parity with standard FlashAttention.
+Time per training iteration of each configuration on one GPU
 
   python -m src.tools.bench_speed --arch nanogpt --steps 30 --warmup 10 \
       --data data/tinyshakespeare.txt --out bench_speed.json
@@ -16,12 +14,7 @@ from src.training.train_char import ARCHES, GPT, load_folds, get_batch
 
 
 def time_config(arch, mode, p, data_path, steps, warmup, device, seed=0):
-    """
-    Average iteration time and tokens per second for one config
-
-    steps is the number of timed iterations, run after `warmup` discarded
-    ones so the timer starts on hot kernels
-    """
+    """Mean iteration time and tokens per second, after warmup iterations that are not timed"""
     cfg = dict(ARCHES[arch])
     train, _, vocab = load_folds(data_path, 5, 0)
     gen = torch.Generator().manual_seed(seed)

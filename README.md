@@ -130,10 +130,26 @@ results/
   gpt2-small_10B/           GPT-2 small, ten billion tokens
   gpt2-small_10B_lr2e-4/    the same with learning rate 2e-4, standard scaling
   gpt2-medium_10B/          GPT-2 medium, ten billion tokens
+  gpt2-small_divergence/    standard scaling at p = 2, 8 and inf, stopped
+                            after the large exponents diverge
 ```
 
+The paired tests use the raw best validation loss at the character level and
+the smoothed one, the minimum of a moving median over eleven evaluations, at the
+token level. For example:
+
 ```bash
-python -m src.stats.stats_analysis results/char > stats_report.txt
+python -m src.stats.stats_analysis results/char
+python -m src.stats.stats_analysis results/gpt2-small_10B --metric smoothed
+```
+
+The output includes the comparison of every exponent against `p = 2` with the
+Holm correction within each family, and the gap between the two families at
+`p = 2`. The figures are built with
+
+```bash
 python -m src.figures.make_figures results/char figures/
 python -m src.figures.plot_10b figures/ --skip-evolution
+python -m src.figures.plot_divergence results/gpt2-small_divergence figures/ \
+    --panels loss --stem fig_divergence_std_loss
 ```

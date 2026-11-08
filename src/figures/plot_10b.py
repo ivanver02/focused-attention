@@ -315,7 +315,7 @@ def fig_gap_budget(out_dir):
     ax.minorticks_off()
     ax.set_ylim(bottom=0)
     ax.set_xlabel("Training tokens (B, log scale)")
-    ax.set_ylabel("Standard minus normalized loss at $p=2$\n(positive: normalization better)")
+    ax.set_ylabel("Loss gap")
     ax.set_title("Gap between the families along training")
     ax.legend(fontsize=8, loc="lower right")
     ax.grid(alpha=0.3)
