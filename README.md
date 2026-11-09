@@ -119,8 +119,9 @@ the constraint and the paths have to be adapted to other clusters.
 
 ## Analysis and figures
 
-The analysis scripts read the run records from `results/`, with one folder per
-campaign:
+The JSON records of every run of the paper are attached to the release of this
+repository as `results.zip`. Once unpacked at the root of the repository, the
+analysis scripts read them from `results/`, with one folder per campaign:
 
 ```
 results/
@@ -156,3 +157,7 @@ python -m src.figures.plot_divergence results/gpt2-small_divergence figures/ \
     --panels loss --stem fig_divergence_std_loss
 python -m src.figures.plot_logits results/gpt2-small_logits figures/
 ```
+
+## License
+
+This code is released under the MIT License, see `LICENSE`.
