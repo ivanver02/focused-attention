@@ -132,6 +132,8 @@ results/
   gpt2-medium_10B/          GPT-2 medium, ten billion tokens
   gpt2-small_divergence/    standard scaling at p = 2, 8 and inf, stopped
                             after the large exponents diverge
+  gpt2-small_logits/        both families at p = 2, 8 and inf for 15,000 steps,
+                            with the largest attention logit at every validation
 ```
 
 The paired tests use the raw best validation loss at the character level and
@@ -152,4 +154,5 @@ python -m src.figures.make_figures results/char figures/
 python -m src.figures.plot_10b figures/ --skip-evolution
 python -m src.figures.plot_divergence results/gpt2-small_divergence figures/ \
     --panels loss --stem fig_divergence_std_loss
+python -m src.figures.plot_logits results/gpt2-small_logits figures/
 ```

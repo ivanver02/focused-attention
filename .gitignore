@@ -4,20 +4,20 @@ __pycache__/
 .venv/
 .ipynb_checkpoints/
 
-# Data and everything the experiments write
-data/
-results/
-runs*/
-old_results/
-logs*/
-checkpoints*/
-figures*/
+# Data and everything the experiments write, at the root of the repository
+/data/
+/results/
+/runs*/
+/old_results/
+/logs*/
+/checkpoints*/
+/figures*/
 *.ckpt
 *.ckpt.tmp
 *.resume.r*
-runs_manifest*.txt
-stats*.txt
-bench_speed.json
+/runs_manifest*.txt
+/stats*.txt
+/bench_speed.json
 *.job
 
 # OS
