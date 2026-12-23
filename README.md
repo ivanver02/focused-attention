@@ -2,7 +2,7 @@
 
 This repository contains the code of the experiments of the paper *Focused
 attention in neural transformers by ℓp normalization*, by Ezequiel López-Rubio,
-Javier Montes-Pérez, Iván Verdugo-Guerra and Esteban José Palomo, submitted to
+Javier Montes-Pérez, Iván Verdugo-Guerra and Esteban José Palomo, accepted in
 *Neural Networks*.
 
 Scaled dot-product attention uses the Euclidean exponent in two places. The
@@ -66,7 +66,9 @@ GPUs, with bf16 autocast and `torch.compile`.
 
 ## Data
 
-- Character level: `data/tinyshakespeare.txt`.
+- Character level: `data/tinyshakespeare.txt`, which is the file
+  [`input.txt`](https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt)
+  of the char-rnn repository.
 - Token level: GPT-2 BPE shards of the `sample-10BT` subset of FineWeb-Edu in
   `data/edu_fineweb10B/`, with `train` or `val` in the file names. They are
   built with
@@ -75,7 +77,9 @@ GPUs, with bf16 autocast and `torch.compile`.
   python -m src.training.prepare_fineweb --out_dir data/edu_fineweb10B
   ```
 
-- Downstream evaluation: `data/hellaswag_val.jsonl`.
+- Downstream evaluation: `data/hellaswag_val.jsonl` for HellaSwag and
+  `data/lambada_openai_val.jsonl` for LAMBADA. Both are optional, and they are
+  passed with `--hellaswag` and `--lambada`.
 
 ## Running
 
